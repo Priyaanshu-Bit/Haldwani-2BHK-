@@ -50,9 +50,13 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 }) => {
   const totalFrames = profile.totalFrames;
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const ambientCanvasRef = useRef<HTMLCanvasElement>(null);
   const imagesRef = useRef<(HTMLImageElement | null)[]>(new Array(totalFrames).fill(null));
   const [loadedCount, setLoadedCount] = useState(0);
   const [mouse, setMouse] = useState({ x: 0, y: 0 });
+  const [isPortrait, setIsPortrait] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < window.innerHeight : false
+  );
   const currentFrameFloat = useRef(0);
   const [isMobileClient, setIsMobileClient] = useState(() => detectMobileBandwidth());
 
@@ -60,6 +64,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     const onResize = () => {
       const mobile = detectMobileBandwidth();
       setIsMobileClient((prev) => (prev !== mobile ? mobile : prev));
+      setIsPortrait(window.innerWidth < window.innerHeight);
     };
     window.addEventListener('resize', onResize, { passive: true });
     return () => window.removeEventListener('resize', onResize);
@@ -105,7 +110,6 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
       }
       if (remainingPool.length === 0) return null;
 
-      // Dynamically prioritize frames closest to current user scroll position
       const focusFrame = Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1)) + 1;
       let bestIdx = 0;
       let bestDist = Math.abs(remainingPool[0] - focusFrame);
@@ -171,7 +175,8 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     const renderLoop = () => {
       const canvas = canvasRef.current;
       if (canvas) {
-        const mobileDprCap = window.innerWidth <= 768 ? 1.35 : 2;
+        const portraitMode = window.innerWidth < window.innerHeight;
+        const mobileDprCap = portraitMode ? 1.75 : window.innerWidth <= 768 ? 1.5 : 2;
         const dpr = Math.min(window.devicePixelRatio || 1, mobileDprCap);
         const w = Math.floor(window.innerWidth * dpr);
         const h = Math.floor(window.innerHeight * dpr);
@@ -202,35 +207,78 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         }
         const imgB = imagesRef.current[idxB];
 
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (ctx && imgA) {
-          const drawCover = (img: HTMLImageElement, alpha: number) => {
-            const imgAspect = img.naturalWidth / img.naturalHeight;
-            const canvasAspect = canvas.width / canvas.height;
-            let dw = canvas.width;
-            let dh = canvas.height;
-            let dx = 0;
-            let dy = 0;
-            if (canvasAspect > imgAspect) {
-              dw = canvas.width;
-              dh = dw / imgAspect;
-              dy = (canvas.height - dh) / 2;
-            } else {
-              dh = canvas.height;
-              dw = dh * imgAspect;
-              dx = (canvas.width - dw) / 2;
+        // Update tiny low-res ambient background canvas on portrait phones for blurred edge glow
+        const ambient = ambientCanvasRef.current;
+        if (portraitMode && ambient && imgA) {
+          const actx = ambient.getContext('2d', { alpha: false });
+          if (actx) {
+            actx.globalAlpha = 1;
+            actx.drawImage(imgA, 0, 0, ambient.width, ambient.height);
+            if (imgB && imgB !== imgA && blend > 0.03) {
+              actx.globalAlpha = blend;
+              actx.drawImage(imgB, 0, 0, ambient.width, ambient.height);
+              actx.globalAlpha = 1;
             }
-            ctx.globalAlpha = alpha;
-            ctx.drawImage(img, dx, dy, dw, dh);
-          };
-
-          ctx.fillStyle = '#0C0B0A';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          drawCover(imgA, 1);
-          if (imgB && imgB !== imgA && blend > 0.03) {
-            drawCover(imgB, blend);
           }
-          ctx.globalAlpha = 1;
+        }
+
+        const ctx = canvas.getContext('2d');
+        if (ctx && imgA) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          if (portraitMode) {
+            // Zoomed-out full-width 16:9 presentation so the entire building & every room show unclipped
+            const imgAspect = imgA.naturalWidth / imgA.naturalHeight;
+            const dw = canvas.width;
+            const dh = dw / imgAspect;
+            const p = clamp01(currentFrameFloat.current / Math.max(1, totalFrames - 1));
+            const hW = 1 - smoothstep(0.03, 0.14, p);
+            const fW = smoothstep(profile.finaleRange[0], profile.finaleRange[1], p);
+            const centerYFrac = 0.45 - hW * 0.17 - fW * 0.21;
+            const dy = Math.round(canvas.height * centerYFrac - dh / 2);
+
+            const drawWide = (img: HTMLImageElement, alpha: number) => {
+              ctx.globalAlpha = alpha;
+              ctx.drawImage(img, 0, dy, dw, dh);
+            };
+            drawWide(imgA, 1);
+            if (imgB && imgB !== imgA && blend > 0.03) {
+              drawWide(imgB, blend);
+            }
+            ctx.globalAlpha = 1;
+
+            // Fine architectural bronze border hairlines framing top & bottom of wide stage
+            const lineH = Math.max(1, Math.round(dpr));
+            ctx.fillStyle = 'rgba(223, 199, 167, 0.28)';
+            ctx.fillRect(0, dy, canvas.width, lineH);
+            ctx.fillRect(0, dy + Math.round(dh) - lineH, canvas.width, lineH);
+          } else {
+            const drawCover = (img: HTMLImageElement, alpha: number) => {
+              const imgAspect = img.naturalWidth / img.naturalHeight;
+              const canvasAspect = canvas.width / canvas.height;
+              let dw = canvas.width;
+              let dh = canvas.height;
+              let dx = 0;
+              let dy = 0;
+              if (canvasAspect > imgAspect) {
+                dw = canvas.width;
+                dh = dw / imgAspect;
+                dy = (canvas.height - dh) / 2;
+              } else {
+                dh = canvas.height;
+                dw = dh * imgAspect;
+                dx = (canvas.width - dw) / 2;
+              }
+              ctx.globalAlpha = alpha;
+              ctx.drawImage(img, dx, dy, dw, dh);
+            };
+
+            drawCover(imgA, 1);
+            if (imgB && imgB !== imgA && blend > 0.03) {
+              drawCover(imgB, blend);
+            }
+            ctx.globalAlpha = 1;
+          }
         }
       }
       rafId = requestAnimationFrame(renderLoop);
@@ -238,38 +286,49 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
     rafId = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(rafId);
-  }, [scrollProgressRef, totalFrames]);
+  }, [scrollProgressRef, totalFrames, profile.finaleRange]);
 
-  const px = mouse.x * -7;
-  const py = mouse.y * -4;
+  const px = isPortrait ? 0 : mouse.x * -7;
+  const py = isPortrait ? 0 : mouse.y * -4;
 
   // Show minimal warm indicator only during initial ~70KB first-anchor load
   const initialThreshold = Math.min(6, totalFrames);
 
   return (
     <div className="fixed inset-0 z-0 overflow-hidden bg-[#0C0B0A] select-none pointer-events-none">
+      {/* Ambient color-matched soft backdrop on portrait mobile so full-width zoomed-out video blends naturally */}
+      <canvas
+        ref={ambientCanvasRef}
+        width={96}
+        height={54}
+        className={`absolute inset-0 w-full h-full object-cover blur-2xl scale-110 opacity-45 ${
+          isPortrait ? 'block' : 'hidden'
+        }`}
+        style={{ filter: `blur(28px) ${timeFilter}` }}
+      />
+
       <canvas
         ref={canvasRef}
-        className="w-full h-full will-change-transform"
+        className="relative w-full h-full will-change-transform"
         style={{
-          transform: `translate3d(${px}px, ${py}px, 0) scale(1.025)`,
+          transform: isPortrait ? 'none' : `translate3d(${px}px, ${py}px, 0) scale(1.025)`,
           filter: timeFilter,
         }}
       />
 
-      {/* Quiet-luxury warm obsidian gradient scrim for crisp limestone-bone legibility */}
+      {/* Quiet-luxury warm obsidian gradient scrim */}
       <div
-        className="absolute inset-0"
+        className="hidden md:block absolute inset-0"
         style={{
           background:
-            'linear-gradient(90deg, rgba(12,11,10,0.74) 0%, rgba(12,11,10,0.22) 48%, rgba(12,11,10,0.34) 100%)',
+            'linear-gradient(90deg, rgba(12,11,10,0.72) 0%, rgba(12,11,10,0.18) 48%, rgba(12,11,10,0.32) 100%)',
         }}
       />
       <div
-        className="absolute inset-0 md:hidden"
+        className="md:hidden absolute inset-0"
         style={{
           background:
-            'linear-gradient(180deg, rgba(12,11,10,0.52) 0%, rgba(12,11,10,0.10) 42%, rgba(12,11,10,0.76) 100%)',
+            'linear-gradient(180deg, rgba(12,11,10,0.68) 0%, rgba(12,11,10,0.06) 22%, rgba(12,11,10,0.06) 56%, rgba(12,11,10,0.82) 100%)',
         }}
       />
 
@@ -289,8 +348,8 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
             style={{ opacity: vis }}
           >
             <div
-              className="flex flex-col items-center"
-              style={{ transform: `translate3d(0, ${(1 - vis) * 12}px, 0)` }}
+              className="flex flex-col-reverse sm:flex-col items-center"
+              style={{ transform: `translate3d(0, ${(1 - vis) * 10}px, 0)` }}
             >
               <div
                 className={`glass-panel px-3.5 sm:px-4 py-1.5 rounded-sm text-center ${
@@ -310,7 +369,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
                   </div>
                 )}
               </div>
-              <div className="w-px h-8 sm:h-10 bg-gradient-to-b from-[#DFC7A7]/80 to-transparent" />
+              <div className="w-px h-6 sm:h-10 bg-gradient-to-t sm:bg-gradient-to-b from-[#DFC7A7]/80 to-transparent" />
               <div className="relative flex items-center justify-center">
                 {hs.pulsePin && (
                   <span className="absolute w-5 h-5 rounded-full bg-[#C8A87A]/35 animate-ping" />

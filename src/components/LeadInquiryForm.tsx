@@ -191,13 +191,13 @@ export const LeadInquiryForm: React.FC<LeadInquiryFormProps> = ({
         />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2">
         <div className="relative">
-          <Home className="w-3.5 h-3.5 text-[#C8A87A]/75 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Home className="w-3.5 h-3.5 text-[#C8A87A]/75 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <select
             value={interest}
             onChange={(e) => setInterest(e.target.value)}
-            className={`${INPUT_CLASS} h-[38px] pl-8 pr-5 bg-[#0C0B0A] truncate`}
+            className={`${INPUT_CLASS} h-[36px] sm:h-[38px] pl-7 sm:pl-8 pr-4 bg-[#0C0B0A] text-[11px] sm:text-xs truncate`}
           >
             {inquiryOptions.map((opt) => (
               <option key={opt} value={opt}>
@@ -208,11 +208,11 @@ export const LeadInquiryForm: React.FC<LeadInquiryFormProps> = ({
         </div>
 
         <div className="relative">
-          <Calendar className="w-3.5 h-3.5 text-[#C8A87A]/75 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Calendar className="w-3.5 h-3.5 text-[#C8A87A]/75 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <select
             value={timeline}
             onChange={(e) => setTimeline(e.target.value)}
-            className={`${INPUT_CLASS} h-[38px] pl-8 pr-5 bg-[#0C0B0A] truncate`}
+            className={`${INPUT_CLASS} h-[36px] sm:h-[38px] pl-7 sm:pl-8 pr-4 bg-[#0C0B0A] text-[11px] sm:text-xs truncate`}
           >
             {timelineOptions.map((opt) => (
               <option key={opt} value={opt}>
@@ -228,7 +228,7 @@ export const LeadInquiryForm: React.FC<LeadInquiryFormProps> = ({
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
         placeholder="Preferred visit date or questions..."
-        className={`${INPUT_CLASS} resize-none`}
+        className={`${INPUT_CLASS} resize-none ${compact ? 'hidden sm:block' : ''}`}
       />
 
       <button

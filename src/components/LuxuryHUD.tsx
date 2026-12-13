@@ -103,11 +103,11 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
         </header>
 
         {/* MIDDLE LAYER: HERO / FINALE COPY + RESPONSIVE END-OF-VIDEO FORM */}
-        <div className="relative flex-1 flex items-center justify-between gap-4 my-2 sm:my-4">
-          <div className="relative flex-1 h-full flex items-center pr-1 sm:pr-4">
-            {/* 1. HERO OVERLAY */}
+        <div className="relative flex-1 flex items-end md:items-center justify-between gap-4 my-2 sm:my-4">
+          <div className="relative flex-1 h-full flex items-end pb-3 md:pb-0 md:items-center pr-1 sm:pr-4">
+            {/* 1. HERO OVERLAY (positioned below zoomed-out video on mobile, centered-left on desktop) */}
             <div
-              className="absolute left-0 max-w-xl space-y-3 sm:space-y-4 will-change-transform"
+              className="absolute left-0 bottom-3 md:bottom-auto max-w-xl space-y-2.5 sm:space-y-4 will-change-transform"
               style={{
                 opacity: heroVis,
                 transform: `translate3d(0, ${(1 - heroVis) * -20}px, 0)`,
@@ -118,7 +118,7 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
                 <span className="w-4 sm:w-5 h-px bg-[#C8A87A]/70" />
                 <span>{profile.brand.district}</span>
               </div>
-              <h1 className="font-editorial font-light text-[46px] sm:text-6xl lg:text-[78px] tracking-[-0.015em] leading-[0.98] text-[#F5EFE6] drop-shadow-2xl">
+              <h1 className="font-editorial font-light text-[42px] sm:text-6xl lg:text-[78px] tracking-[-0.015em] leading-[0.98] text-[#F5EFE6] drop-shadow-2xl">
                 {profile.brand.heroLine1}
                 <br />
                 <span className="italic font-normal text-champagne">
@@ -133,7 +133,7 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
               <div className="pt-1 sm:pt-2">
                 <button
                   onClick={() => onJumpTo(profile.brand.heroExploreTarget)}
-                  className="glass-panel hover:border-[#C8A87A]/65 text-[#F5EFE6] text-[10px] sm:text-[11px] tracking-[0.22em] uppercase px-6 sm:px-7 py-3 sm:py-3.5 rounded-full transition duration-200 cursor-pointer"
+                  className="glass-panel hover:border-[#C8A87A]/65 text-[#F5EFE6] text-[10px] sm:text-[11px] tracking-[0.22em] uppercase px-6 sm:px-7 py-2.5 sm:py-3.5 rounded-full transition duration-200 cursor-pointer"
                 >
                   {profile.brand.heroCta}
                 </button>
@@ -142,7 +142,7 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
 
             {/* 2. RETURN-OUTSIDE-BUILDING FINALE + END-OF-VIDEO INQUIRY CARD */}
             <div className="w-full flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-6">
-              {/* Desktop left finale editorial headline (hidden when mobile inquiry sheet glides up so 390px screens never collide) */}
+              {/* Desktop left finale editorial headline (hidden on small phones so the building + inquiry sheet never overlap) */}
               <div
                 className="hidden lg:block max-w-md space-y-4 will-change-transform"
                 style={{
@@ -172,20 +172,20 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
                 </div>
               </div>
 
-              {/* Smoothly gliding End-of-Video Inquiry Card (visible on BOTH Mobile phones & Desktop!) */}
+              {/* Smoothly gliding End-of-Video Inquiry Card (compact bottom-aligned on phones beneath the building facade) */}
               <div
-                className="glass-panel w-full max-w-[360px] mx-auto lg:mx-0 lg:ml-auto p-4 sm:p-6 rounded-sm border border-[#DFC7A7]/30 will-change-transform"
+                className="glass-panel w-full max-w-[360px] mx-auto lg:mx-0 lg:ml-auto p-3.5 sm:p-6 rounded-sm border border-[#DFC7A7]/30 will-change-transform"
                 style={{
                   opacity: formVis,
-                  transform: `translate3d(0, ${(1 - formVis) * 32}px, 0) scale(${0.96 + formVis * 0.04})`,
+                  transform: `translate3d(0, ${(1 - formVis) * 28}px, 0) scale(${0.97 + formVis * 0.03})`,
                   pointerEvents: formVis > 0.35 ? 'auto' : 'none',
                 }}
               >
-                <div className="mb-3 pb-2.5 border-b border-[#DFC7A7]/15">
-                  <div className="font-mono-spec text-[9px] tracking-[0.22em] uppercase text-[#C8A87A]">
+                <div className="mb-2 sm:mb-3 pb-1.5 sm:pb-2.5 border-b border-[#DFC7A7]/15">
+                  <div className="font-mono-spec text-[8.5px] sm:text-[9px] tracking-[0.22em] uppercase text-[#C8A87A]">
                     {profile.brand.priceBadge ?? profile.brand.finaleSubtitle}
                   </div>
-                  <h3 className="font-editorial font-normal text-2xl sm:text-[26px] tracking-[0.04em] text-[#F5EFE6] mt-0.5 leading-tight">
+                  <h3 className="font-editorial font-normal text-xl sm:text-[26px] tracking-[0.04em] text-[#F5EFE6] mt-0.5 leading-tight">
                     Schedule Your Visit
                   </h3>
                 </div>
