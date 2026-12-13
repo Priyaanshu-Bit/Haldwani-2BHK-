@@ -91,10 +91,10 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     const anchors = new Set<number>([1, ...(profile.anchorFrames || [])]);
     const wave1 = Array.from(anchors).filter((f) => f >= 1 && f <= totalFrames);
 
-    // Wave 2: Coarse stride-8 scaffold across entire walkthrough
+    // Wave 2: Coarse stride-4 scaffold across entire walkthrough for smooth autoplay & reverse scroll
     const seen = new Set<number>(wave1);
     const wave2: number[] = [];
-    for (let i = 1; i <= totalFrames; i += 8) {
+    for (let i = 1; i <= totalFrames; i += 4) {
       if (!seen.has(i)) {
         seen.add(i);
         wave2.push(i);
@@ -113,7 +113,9 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
       }
       if (remainingPool.length === 0) return null;
 
-      const focusFrame = Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1)) + 1;
+      // Bias look-ahead +6 frames so forward autoplay & smooth scrub stay ahead of download queue
+      const focusFrame =
+        Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1)) + 7;
       let bestIdx = 0;
       let bestDist = Math.abs(remainingPool[0] - focusFrame);
       for (let i = 1; i < remainingPool.length; i++) {
@@ -194,8 +196,8 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         }
 
         const targetIdx = clamp01(scrollProgressRef.current) * (totalFrames - 1);
-        // Touch devices track finger momentum immediately; desktop mouse smooths softly
-        const followRate = isCoarseTouch ? 0.85 : 0.34;
+        // Portrait mobile uses App-level autoplay + velocity-clamped reverse smooth glide -> track 1:1
+        const followRate = portraitMode ? 0.92 : isCoarseTouch ? 0.85 : 0.34;
         currentFrameFloat.current += (targetIdx - currentFrameFloat.current) * followRate;
         if (Math.abs(targetIdx - currentFrameFloat.current) < 0.05) {
           currentFrameFloat.current = targetIdx;

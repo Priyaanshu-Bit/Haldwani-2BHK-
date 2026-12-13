@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Building2, Menu, X, ArrowUpRight } from 'lucide-react';
+import { Building2, Menu, X, ArrowUpRight, Pause, Play, RotateCcw } from 'lucide-react';
 import { PropertyProfile } from '../data/propertyConfig';
 import { LeadInquiryForm } from './LeadInquiryForm';
+
+export type MobileTourState = 'playing' | 'paused' | 'completed';
 
 interface LuxuryHUDProps {
   profile: PropertyProfile;
@@ -9,6 +11,8 @@ interface LuxuryHUDProps {
   onJumpTo: (progress: number) => void;
   timeModeId: string;
   onChangeTimeMode: (id: string) => void;
+  mobileTourState?: MobileTourState;
+  onToggleMobileTour?: () => void;
 }
 
 function clamp01(v: number) {
@@ -26,6 +30,8 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
   onJumpTo,
   timeModeId,
   onChangeTimeMode,
+  mobileTourState,
+  onToggleMobileTour,
 }) => {
   const [bookingOpen, setBookingOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -243,8 +249,8 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
 
         {/* BOTTOM HUD BAR */}
         <footer className="flex items-end justify-between gap-2 sm:gap-4">
-          <div className="pointer-events-auto flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 min-w-0">
-            <div className="hidden sm:block glass-panel px-4 py-2.5 rounded-sm truncate">
+          <div className="pointer-events-auto flex flex-col md:flex-row md:items-center gap-2 md:gap-3 min-w-0">
+            <div className="hidden md:block glass-panel px-4 py-2.5 rounded-sm truncate">
               <div className="font-mono-spec text-[9px] tracking-[0.2em] uppercase text-[#C8A87A]">
                 {currentChapter.leftTag}
               </div>
@@ -253,20 +259,52 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMenuOpen(true)}
-              className="sm:hidden glass-panel px-3 py-2 rounded-sm text-left cursor-pointer"
-            >
-              <div className="font-mono-spec text-[8.5px] tracking-[0.18em] uppercase text-[#C8A87A]">
-                {currentChapter.railCode} · TOUR STOPS
-              </div>
-              <div className="font-mono-spec text-[10px] tracking-[0.1em] text-[#F5EFE6] mt-0.5">
-                {profile.id === 'sitara' ? '₹1.30 CR · 3 BHK' : profile.brand.name}
-              </div>
-            </button>
+            {mobileTourState && onToggleMobileTour ? (
+              <button
+                type="button"
+                onClick={onToggleMobileTour}
+                aria-label={
+                  mobileTourState === 'playing'
+                    ? 'Pause auto tour'
+                    : mobileTourState === 'completed'
+                      ? 'Replay auto tour'
+                      : 'Resume auto tour'
+                }
+                className="md:hidden glass-panel hover:border-[#C8A87A]/60 px-3 py-2 rounded-sm flex items-center gap-2 font-mono-spec text-[9.5px] tracking-[0.16em] uppercase text-[#DFC7A7] cursor-pointer shrink-0"
+              >
+                {mobileTourState === 'playing' ? (
+                  <>
+                    <Pause className="w-3 h-3" />
+                    <span>PAUSE</span>
+                  </>
+                ) : mobileTourState === 'completed' ? (
+                  <>
+                    <RotateCcw className="w-3 h-3" />
+                    <span>REPLAY</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3" />
+                    <span>RESUME</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMenuOpen(true)}
+                className="md:hidden glass-panel px-3 py-2 rounded-sm text-left cursor-pointer shrink-0"
+              >
+                <div className="font-mono-spec text-[8px] tracking-[0.16em] uppercase text-[#C8A87A]">
+                  {currentChapter.railCode} · TOUR
+                </div>
+                <div className="font-mono-spec text-[9.5px] tracking-[0.08em] text-[#F5EFE6] mt-0.5 whitespace-nowrap">
+                  {profile.id === 'sitara' ? '₹1.30 CR · 3 BHK' : profile.brand.name}
+                </div>
+              </button>
+            )}
 
-            <div className="hidden sm:flex glass-panel px-2.5 py-1.5 rounded-sm items-center gap-1">
+            <div className="hidden md:flex glass-panel px-2.5 py-1.5 rounded-sm items-center gap-1">
               {profile.timeModes.map((mode) => (
                 <button
                   key={mode.id}
