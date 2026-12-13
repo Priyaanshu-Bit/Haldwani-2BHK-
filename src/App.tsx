@@ -21,11 +21,52 @@ export function App() {
   }, [profile]);
 
   useEffect(() => {
+    const isCoarseTouch =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(pointer: coarse)').matches;
+
+    if (isCoarseTouch) {
+      // Native hardware momentum scrolling on touchscreens avoids double-lerp blur/lag
+      let rafPending = false;
+      const syncScroll = () => {
+        rafPending = false;
+        const maxScroll = Math.max(
+          1,
+          document.documentElement.scrollHeight - window.innerHeight
+        );
+        const p = Math.max(0, Math.min(1, window.scrollY / maxScroll));
+        scrollProgressRef.current = p;
+        setActiveProgress(p);
+      };
+
+      const onScroll = () => {
+        // Update ref synchronously every frame so canvas reads exact finger position without lag
+        const maxScroll = Math.max(
+          1,
+          document.documentElement.scrollHeight - window.innerHeight
+        );
+        const p = Math.max(0, Math.min(1, window.scrollY / maxScroll));
+        scrollProgressRef.current = p;
+        if (!rafPending) {
+          rafPending = true;
+          requestAnimationFrame(syncScroll);
+        }
+      };
+
+      syncScroll();
+      window.addEventListener('scroll', onScroll, { passive: true });
+      window.addEventListener('resize', syncScroll, { passive: true });
+      return () => {
+        window.removeEventListener('scroll', onScroll);
+        window.removeEventListener('resize', syncScroll);
+      };
+    }
+
+    // Desktop fine-pointer smooth wheel scrolling
     const lenis = new Lenis({
-      duration: 1.25,
+      duration: 1.05,
       easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
       smoothWheel: true,
-      touchMultiplier: 1.45,
     });
     lenisRef.current = lenis;
 
@@ -52,6 +93,7 @@ export function App() {
       st.kill();
       gsap.ticker.remove(tickerFn);
       lenis.destroy();
+      lenisRef.current = null;
     };
   }, []);
 
@@ -59,7 +101,7 @@ export function App() {
     const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
     const targetY = Math.max(0, Math.min(1, progress)) * maxScroll;
     if (lenisRef.current) {
-      lenisRef.current.scrollTo(targetY, { duration: 1.35 });
+      lenisRef.current.scrollTo(targetY, { duration: 1.15 });
     } else {
       window.scrollTo({ top: targetY, behavior: 'smooth' });
     }
@@ -82,7 +124,7 @@ export function App() {
         onChangeTimeMode={setTimeModeId}
       />
 
-      <div ref={scrollContainerRef} className="relative z-10 h-[460vh] md:h-[580vh] pointer-events-none" />
+      <div ref={scrollContainerRef} className="relative z-10 h-[440vh] md:h-[580vh] pointer-events-none" />
     </main>
   );
 }

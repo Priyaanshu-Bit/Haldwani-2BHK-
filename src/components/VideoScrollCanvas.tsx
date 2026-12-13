@@ -58,6 +58,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     typeof window !== 'undefined' ? window.innerWidth < window.innerHeight : false
   );
   const currentFrameFloat = useRef(0);
+  const lastRenderedKey = useRef('');
   const [isMobileClient, setIsMobileClient] = useState(() => detectMobileBandwidth());
 
   useEffect(() => {
@@ -65,6 +66,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
       const mobile = detectMobileBandwidth();
       setIsMobileClient((prev) => (prev !== mobile ? mobile : prev));
       setIsPortrait(window.innerWidth < window.innerHeight);
+      lastRenderedKey.current = '';
     };
     window.addEventListener('resize', onResize, { passive: true });
     return () => window.removeEventListener('resize', onResize);
@@ -82,9 +84,10 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
   useEffect(() => {
     let mounted = true;
     imagesRef.current = new Array(totalFrames).fill(null);
+    lastRenderedKey.current = '';
     setLoadedCount(0);
 
-    // Wave 1: Hero + Chapter Anchor frames first (< 80KB on mobile -> immediate paint & instant nav)
+    // Wave 1: Hero + Chapter Anchor frames first (< 100KB on mobile -> immediate paint & instant nav)
     const anchors = new Set<number>([1, ...(profile.anchorFrames || [])]);
     const wave1 = Array.from(anchors).filter((f) => f >= 1 && f <= totalFrames);
 
@@ -140,6 +143,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
       img.onload = () => {
         if (!mounted) return;
         imagesRef.current[frameIdx - 1] = img;
+        lastRenderedKey.current = '';
         setLoadedCount((c) => c + 1);
         loadNext();
       };
@@ -171,6 +175,9 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
   useEffect(() => {
     let rafId = 0;
+    const isCoarseTouch =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(pointer: coarse)').matches;
 
     const renderLoop = () => {
       const canvas = canvasRef.current;
@@ -183,111 +190,107 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         if (canvas.width !== w || canvas.height !== h) {
           canvas.width = w;
           canvas.height = h;
+          lastRenderedKey.current = '';
         }
 
         const targetIdx = clamp01(scrollProgressRef.current) * (totalFrames - 1);
-        currentFrameFloat.current += (targetIdx - currentFrameFloat.current) * 0.18;
+        // Touch devices track finger momentum immediately; desktop mouse smooths softly
+        const followRate = isCoarseTouch ? 0.85 : 0.34;
+        currentFrameFloat.current += (targetIdx - currentFrameFloat.current) * followRate;
+        if (Math.abs(targetIdx - currentFrameFloat.current) < 0.05) {
+          currentFrameFloat.current = targetIdx;
+        }
 
-        const idxA = Math.floor(currentFrameFloat.current);
-        const idxB = Math.min(totalFrames - 1, idxA + 1);
-        const blend = currentFrameFloat.current - idxA;
-
-        let imgA = imagesRef.current[idxA];
-        if (!imgA) {
+        // Snap to a single sharp frame (NO alpha double-exposure ghost blending!)
+        const exactIdx = Math.round(currentFrameFloat.current);
+        let chosenIdx = exactIdx;
+        let img = imagesRef.current[exactIdx];
+        if (!img) {
           for (let offset = 1; offset < totalFrames; offset++) {
-            if (idxA - offset >= 0 && imagesRef.current[idxA - offset]) {
-              imgA = imagesRef.current[idxA - offset];
+            if (exactIdx - offset >= 0 && imagesRef.current[exactIdx - offset]) {
+              chosenIdx = exactIdx - offset;
+              img = imagesRef.current[chosenIdx];
               break;
             }
-            if (idxA + offset < totalFrames && imagesRef.current[idxA + offset]) {
-              imgA = imagesRef.current[idxA + offset];
+            if (exactIdx + offset < totalFrames && imagesRef.current[exactIdx + offset]) {
+              chosenIdx = exactIdx + offset;
+              img = imagesRef.current[chosenIdx];
               break;
             }
           }
         }
-        const imgB = imagesRef.current[idxB];
 
-        // Update tiny low-res ambient background canvas on portrait phones for blurred edge glow
-        const ambient = ambientCanvasRef.current;
-        if (portraitMode && ambient && imgA) {
-          const actx = ambient.getContext('2d', { alpha: false });
-          if (actx) {
-            actx.globalAlpha = 1;
-            actx.drawImage(imgA, 0, 0, ambient.width, ambient.height);
-            if (imgB && imgB !== imgA && blend > 0.03) {
-              actx.globalAlpha = blend;
-              actx.drawImage(imgB, 0, 0, ambient.width, ambient.height);
-              actx.globalAlpha = 1;
+        const p = clamp01(currentFrameFloat.current / Math.max(1, totalFrames - 1));
+        const renderKey = `${chosenIdx}:${Math.round(p * 300)}:${portraitMode ? 1 : 0}:${w}x${h}`;
+
+        if (img && renderKey !== lastRenderedKey.current) {
+          lastRenderedKey.current = renderKey;
+
+          // Update lightweight low-res ambient background on portrait phones
+          const ambient = ambientCanvasRef.current;
+          if (portraitMode && ambient) {
+            const actx = ambient.getContext('2d', { alpha: false });
+            if (actx) {
+              actx.drawImage(img, 0, 0, ambient.width, ambient.height);
             }
           }
-        }
 
-        const ctx = canvas.getContext('2d');
-        if (ctx && imgA) {
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-          if (portraitMode) {
-            // Balanced gentle zoom-out (~66% height, ~52% wider FOV than full cover) with subject-centered pan
-            const imgAspect = imgA.naturalWidth / imgA.naturalHeight;
-            const p = clamp01(currentFrameFloat.current / Math.max(1, totalFrames - 1));
-            const hW = 1 - smoothstep(0.03, 0.14, p);
-            const fW = smoothstep(profile.finaleRange[0], profile.finaleRange[1], p);
+            if (portraitMode) {
+              // Balanced gentle zoom-out (~66% height, ~52% wider FOV than full cover) with subject-centered pan
+              const imgAspect = img.naturalWidth / img.naturalHeight;
+              const hW = 1 - smoothstep(0.03, 0.14, p);
+              const fW = smoothstep(profile.finaleRange[0], profile.finaleRange[1], p);
 
-            // Shrink slightly less (0.66H during hero/tour, 0.56H at finale so building stays clear above form)
-            const targetHFrac = 0.66 - fW * 0.10;
-            const dh = canvas.height * targetHFrac;
-            const dw = dh * imgAspect;
+              const targetHFrac = 0.66 - fW * 0.10;
+              const dh = canvas.height * targetHFrac;
+              const dw = dh * imgAspect;
 
-            // Smooth horizontal subject focus across key stops (keeps Sitara facade/balconies & furniture centered)
-            let panX = 0.5;
-            if (profile.id === 'sitara') {
-              const stops = [
-                { p: 0.0, x: 0.72 },
-                { p: 0.2, x: 0.50 },
-                { p: 0.4, x: 0.39 },
-                { p: 0.6, x: 0.53 },
-                { p: 0.8, x: 0.46 },
-                { p: 1.0, x: 0.72 },
-              ];
-              for (let i = 0; i < stops.length - 1; i++) {
-                if (p >= stops[i].p && p <= stops[i + 1].p) {
-                  const t = smoothstep(stops[i].p, stops[i + 1].p, p);
-                  panX = stops[i].x + (stops[i + 1].x - stops[i].x) * t;
-                  break;
+              let panX = 0.5;
+              if (profile.id === 'sitara') {
+                const stops = [
+                  { p: 0.0, x: 0.72 },
+                  { p: 0.2, x: 0.50 },
+                  { p: 0.4, x: 0.39 },
+                  { p: 0.6, x: 0.53 },
+                  { p: 0.8, x: 0.46 },
+                  { p: 1.0, x: 0.72 },
+                ];
+                for (let i = 0; i < stops.length - 1; i++) {
+                  if (p >= stops[i].p && p <= stops[i + 1].p) {
+                    const t = smoothstep(stops[i].p, stops[i + 1].p, p);
+                    panX = stops[i].x + (stops[i + 1].x - stops[i].x) * t;
+                    break;
+                  }
                 }
               }
-            }
 
-            const rawDx = canvas.width * 0.5 - dw * panX;
-            const dx = Math.round(Math.max(canvas.width - dw, Math.min(0, rawDx)));
-            const topFrac = 0.16 - hW * 0.06 - fW * 0.09;
-            const dy = Math.round(canvas.height * topFrac);
+              const rawDx = canvas.width * 0.5 - dw * panX;
+              const dx = Math.round(Math.max(canvas.width - dw, Math.min(0, rawDx)));
+              const topFrac = 0.16 - hW * 0.06 - fW * 0.09;
+              const dy = Math.round(canvas.height * topFrac);
 
-            const drawWide = (img: HTMLImageElement, alpha: number) => {
-              ctx.globalAlpha = alpha;
               ctx.drawImage(img, dx, dy, dw, dh);
-            };
-            drawWide(imgA, 1);
-            if (imgB && imgB !== imgA && blend > 0.03) {
-              drawWide(imgB, blend);
-            }
-            ctx.globalAlpha = 1;
 
-            // Seamless cinema feather fade into obsidian backdrop (no harsh hard borders)
-            const feather = Math.round(dh * 0.16);
-            const topGrad = ctx.createLinearGradient(0, dy, 0, dy + feather);
-            topGrad.addColorStop(0, 'rgba(12, 11, 10, 0.92)');
-            topGrad.addColorStop(1, 'rgba(12, 11, 10, 0)');
-            ctx.fillStyle = topGrad;
-            ctx.fillRect(0, dy, canvas.width, feather);
+              // Seamless cinema feather fade into obsidian backdrop
+              const feather = Math.round(dh * 0.16);
+              const topGrad = ctx.createLinearGradient(0, dy, 0, dy + feather);
+              topGrad.addColorStop(0, 'rgba(12, 11, 10, 0.92)');
+              topGrad.addColorStop(1, 'rgba(12, 11, 10, 0)');
+              ctx.fillStyle = topGrad;
+              ctx.fillRect(0, dy, canvas.width, feather);
 
-            const botGrad = ctx.createLinearGradient(0, dy + dh - feather, 0, dy + dh);
-            botGrad.addColorStop(0, 'rgba(12, 11, 10, 0)');
-            botGrad.addColorStop(1, 'rgba(12, 11, 10, 0.94)');
-            ctx.fillStyle = botGrad;
-            ctx.fillRect(0, dy + dh - feather, canvas.width, feather);
-          } else {
-            const drawCover = (img: HTMLImageElement, alpha: number) => {
+              const botGrad = ctx.createLinearGradient(0, dy + dh - feather, 0, dy + dh);
+              botGrad.addColorStop(0, 'rgba(12, 11, 10, 0)');
+              botGrad.addColorStop(1, 'rgba(12, 11, 10, 0.94)');
+              ctx.fillStyle = botGrad;
+              ctx.fillRect(0, dy + dh - feather, canvas.width, feather);
+            } else {
               const imgAspect = img.naturalWidth / img.naturalHeight;
               const canvasAspect = canvas.width / canvas.height;
               let dw = canvas.width;
@@ -303,15 +306,8 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
                 dw = dh * imgAspect;
                 dx = (canvas.width - dw) / 2;
               }
-              ctx.globalAlpha = alpha;
               ctx.drawImage(img, dx, dy, dw, dh);
-            };
-
-            drawCover(imgA, 1);
-            if (imgB && imgB !== imgA && blend > 0.03) {
-              drawCover(imgB, blend);
             }
-            ctx.globalAlpha = 1;
           }
         }
       }
@@ -325,20 +321,19 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
   const px = isPortrait ? 0 : mouse.x * -7;
   const py = isPortrait ? 0 : mouse.y * -4;
 
-  // Show minimal warm indicator only during initial ~70KB first-anchor load
   const initialThreshold = Math.min(6, totalFrames);
 
   return (
     <div className="fixed inset-0 z-0 overflow-hidden bg-[#0C0B0A] select-none pointer-events-none">
-      {/* Ambient color-matched soft backdrop on portrait mobile so full-width zoomed-out video blends naturally */}
+      {/* Ambient color-matched soft backdrop on portrait mobile */}
       <canvas
         ref={ambientCanvasRef}
-        width={96}
-        height={54}
-        className={`absolute inset-0 w-full h-full object-cover blur-2xl scale-110 opacity-45 ${
+        width={64}
+        height={36}
+        className={`absolute inset-0 w-full h-full object-cover scale-110 opacity-40 ${
           isPortrait ? 'block' : 'hidden'
         }`}
-        style={{ filter: `blur(28px) ${timeFilter}` }}
+        style={{ filter: `blur(22px) ${timeFilter}` }}
       />
 
       <canvas

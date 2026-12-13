@@ -59,8 +59,8 @@ export const SITARA_PROFILE: PropertyProfile = {
   framesDir: '/frames_sitara',
   mobileFramesDir: '/frames_sitara_mobile',
   frameExt: 'webp',
-  totalFrames: 202,
-  anchorFrames: [1, 40, 81, 121, 162, 202],
+  totalFrames: 354,
+  anchorFrames: [1, 71, 142, 212, 283, 354],
   finaleRange: [0.89, 0.96],
   formRange: [0.92, 0.98],
   brand: {

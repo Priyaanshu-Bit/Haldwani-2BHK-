@@ -190,13 +190,13 @@ def main():
     clear_frames(FRAME_DIR)
     clear_frames(MOBILE_FRAME_DIR)
 
-    # Extract 8fps WebP frames (~201 frames) for Desktop (1280x720) & Mobile Fast-Load (640x360)
+    # Extract 14fps crisp WebP frames (~354 frames) for Desktop (1280x720) & Mobile (768x432)
     subprocess.run(
         [
             "ffmpeg", "-y",
             "-i", concat_mp4,
-            "-vf", "fps=8,scale=1280:720:flags=lanczos",
-            "-c:v", "libwebp", "-q:v", "80", "-compression_level", "4",
+            "-vf", "fps=14,scale=1280:720:flags=lanczos,unsharp=3:3:0.25",
+            "-c:v", "libwebp", "-q:v", "78", "-compression_level", "4",
             os.path.join(FRAME_DIR, "frame_%04d.webp"),
         ],
         check=True,
@@ -205,8 +205,8 @@ def main():
         [
             "ffmpeg", "-y",
             "-i", concat_mp4,
-            "-vf", "fps=8,scale=640:360:flags=lanczos",
-            "-c:v", "libwebp", "-q:v", "72", "-compression_level", "5",
+            "-vf", "fps=14,scale=768:432:flags=lanczos,unsharp=3:3:0.35",
+            "-c:v", "libwebp", "-q:v", "74", "-compression_level", "4",
             os.path.join(MOBILE_FRAME_DIR, "frame_%04d.webp"),
         ],
         check=True,
