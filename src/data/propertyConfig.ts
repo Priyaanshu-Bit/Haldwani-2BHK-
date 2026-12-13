@@ -20,23 +20,6 @@ export interface HotspotItem {
   pulsePin?: boolean;
 }
 
-export interface MobileLookbookSection {
-  id: string;
-  code: string;
-  tag: string;
-  title: string;
-  desc: string;
-  highlights: string[];
-  poster: string;
-  video: string;
-}
-
-export interface MobileLookbookConfig {
-  heroImage: string;
-  landmarks: string[];
-  sections: MobileLookbookSection[];
-}
-
 export interface PropertyProfile {
   id: 'sitara' | 'aurelia';
   framesDir: string;
@@ -46,7 +29,6 @@ export interface PropertyProfile {
   anchorFrames: number[];
   finaleRange: [number, number];
   formRange: [number, number];
-  mobileLookbook?: MobileLookbookConfig;
   brand: {
     name: string;
     subtitle: string;
@@ -222,67 +204,6 @@ export const SITARA_PROFILE: PropertyProfile = {
     { id: '18:30', label: '18:30', filter: 'contrast(1.03) saturate(1.02) brightness(1.0)' },
     { id: '20:00', label: '20:00', filter: 'contrast(1.10) saturate(0.90) brightness(0.84)' },
   ],
-  mobileLookbook: {
-    heroImage: '/images/sitara_mobile/hero_portrait.webp',
-    landmarks: [
-      'Walkway Mall',
-      'Brij Lal Hospital',
-      'Sparsh Hospital',
-      'Inspiration Sr. Sec. School',
-    ],
-    sections: [
-      {
-        id: 'parking',
-        code: '01',
-        tag: 'Ground Floor',
-        title: 'Covered Stilt Parking',
-        desc: 'Protected driveway entry with dedicated covered ground-floor stilt bays and warm architectural lighting.',
-        highlights: ['Covered Stilt Bays', 'Step-Free Lobby', 'Evening Lighting'],
-        poster: '/images/sitara_mobile/parking.webp',
-        video: '/videos/sitara_mobile/clip_1.mp4',
-      },
-      {
-        id: 'living',
-        code: '02',
-        tag: '2nd Floor · ₹1.30 Cr',
-        title: 'Living Lounge',
-        desc: 'Spacious 3 BHK main living salon featuring layered LED cove ceiling lighting and an L-shaped lounge.',
-        highlights: ['₹1.30 Cr · Ready to Move', 'LED Cove Ceiling', 'L-Sofa Salon'],
-        poster: '/images/sitara_mobile/living.webp',
-        video: '/videos/sitara_mobile/clip_2.mp4',
-      },
-      {
-        id: 'bedroom',
-        code: '03',
-        tag: 'Private Quarters',
-        title: 'Master Bedroom Suite',
-        desc: 'Quiet corner suite anchored by a tufted wood-trimmed king bed, warm bedside lamps, and tall curtains.',
-        highlights: ['Tufted King Suite', 'Full Teal Drapes', 'Natural Light'],
-        poster: '/images/sitara_mobile/bedroom.webp',
-        video: '/videos/sitara_mobile/clip_3.mp4',
-      },
-      {
-        id: 'dining',
-        code: '04',
-        tag: '3 BHK Entertaining',
-        title: 'Family Dining Salon',
-        desc: 'Warm evening-lit dining area with carved wood seating opening softly toward the front balcony.',
-        highlights: ['Carved Timber Set', 'Warm Downlights', 'Balcony Light'],
-        poster: '/images/sitara_mobile/dining.webp',
-        video: '/videos/sitara_mobile/clip_4.mp4',
-      },
-      {
-        id: 'facade',
-        code: '05',
-        tag: 'Civil Lines · NH-87',
-        title: 'Architectural Exterior',
-        desc: 'Finished with terracotta balcony soffits, stainless steel railings, and rooftop pergola right off NH-87.',
-        highlights: ['NH-87 Highway Access', 'Terracotta Soffits', '2nd Floor Available'],
-        poster: '/images/sitara_mobile/facade.webp',
-        video: '/videos/sitara_mobile/clip_5.mp4',
-      },
-    ],
-  },
 };
 
 export const AURELIA_PROFILE: PropertyProfile = {
