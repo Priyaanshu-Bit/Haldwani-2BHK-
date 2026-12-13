@@ -1,0 +1,21 @@
+# Dependencies & build output
+node_modules/
+dist/
+.vercel/
+*.tsbuildinfo
+
+# Environment / secrets
+.env
+.env.*
+
+# Heavy local production/Blender intermediate files unused at runtime
+assets/
+scratch/
+Haldwani Clinet Real Estate/
+public/frames/
+public/videos/
+public/models/
+public/images/
+scripts/test_renders/
+scripts/polyhaven/
+osm_surroundings.json
