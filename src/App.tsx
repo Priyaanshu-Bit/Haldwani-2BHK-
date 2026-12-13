@@ -4,6 +4,7 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { VideoScrollCanvas } from './components/VideoScrollCanvas';
 import { LuxuryHUD } from './components/LuxuryHUD';
+import { MobileLookbook } from './components/MobileLookbook';
 import { getActivePropertyProfile } from './data/propertyConfig';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -15,18 +16,33 @@ export function App() {
   const [activeProgress, setActiveProgress] = useState(0);
   const [timeModeId, setTimeModeId] = useState('18:30');
   const lenisRef = useRef<Lenis | null>(null);
+  const [isMobileView, setIsMobileView] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
 
   useEffect(() => {
     document.title = `${profile.brand.name} ${profile.brand.subtitle} — ${profile.brand.district}`;
   }, [profile]);
 
   useEffect(() => {
+    const onResize = () => {
+      const mobile = window.innerWidth < 768;
+      setIsMobileView((prev) => (prev !== mobile ? mobile : prev));
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const useMobileLookbook = isMobileView && Boolean(profile.mobileLookbook);
+
+  useEffect(() => {
+    if (useMobileLookbook) return;
+
     const isCoarseTouch =
       typeof window !== 'undefined' &&
       window.matchMedia('(pointer: coarse)').matches;
 
     if (isCoarseTouch) {
-      // Native hardware momentum scrolling on touchscreens avoids double-lerp blur/lag
       let rafPending = false;
       const syncScroll = () => {
         rafPending = false;
@@ -40,7 +56,6 @@ export function App() {
       };
 
       const onScroll = () => {
-        // Update ref synchronously every frame so canvas reads exact finger position without lag
         const maxScroll = Math.max(
           1,
           document.documentElement.scrollHeight - window.innerHeight
@@ -62,7 +77,7 @@ export function App() {
       };
     }
 
-    // Desktop fine-pointer smooth wheel scrolling
+    // Desktop fine-pointer smooth wheel scrolling (untouched experience)
     const lenis = new Lenis({
       duration: 1.05,
       easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
@@ -95,7 +110,11 @@ export function App() {
       lenis.destroy();
       lenisRef.current = null;
     };
-  }, []);
+  }, [useMobileLookbook]);
+
+  if (useMobileLookbook) {
+    return <MobileLookbook profile={profile} />;
+  }
 
   const handleJumpTo = (progress: number) => {
     const maxScroll = document.documentElement.scrollHeight - window.innerHeight;

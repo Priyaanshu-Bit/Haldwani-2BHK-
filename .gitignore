@@ -13,9 +13,11 @@ assets/
 scratch/
 Haldwani Clinet Real Estate/
 public/frames/
-public/videos/
+public/videos/*
+!public/videos/sitara_mobile/
 public/models/
-public/images/
+public/images/*
+!public/images/sitara_mobile/
 scripts/test_renders/
 scripts/polyhaven/
 osm_surroundings.json
