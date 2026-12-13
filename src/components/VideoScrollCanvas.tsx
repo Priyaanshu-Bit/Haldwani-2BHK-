@@ -227,19 +227,45 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
           ctx.clearRect(0, 0, canvas.width, canvas.height);
 
           if (portraitMode) {
-            // Zoomed-out full-width 16:9 presentation so the entire building & every room show unclipped
+            // Balanced gentle zoom-out (~66% height, ~52% wider FOV than full cover) with subject-centered pan
             const imgAspect = imgA.naturalWidth / imgA.naturalHeight;
-            const dw = canvas.width;
-            const dh = dw / imgAspect;
             const p = clamp01(currentFrameFloat.current / Math.max(1, totalFrames - 1));
             const hW = 1 - smoothstep(0.03, 0.14, p);
             const fW = smoothstep(profile.finaleRange[0], profile.finaleRange[1], p);
-            const centerYFrac = 0.45 - hW * 0.17 - fW * 0.21;
-            const dy = Math.round(canvas.height * centerYFrac - dh / 2);
+
+            // Shrink slightly less (0.66H during hero/tour, 0.56H at finale so building stays clear above form)
+            const targetHFrac = 0.66 - fW * 0.10;
+            const dh = canvas.height * targetHFrac;
+            const dw = dh * imgAspect;
+
+            // Smooth horizontal subject focus across key stops (keeps Sitara facade/balconies & furniture centered)
+            let panX = 0.5;
+            if (profile.id === 'sitara') {
+              const stops = [
+                { p: 0.0, x: 0.72 },
+                { p: 0.2, x: 0.50 },
+                { p: 0.4, x: 0.39 },
+                { p: 0.6, x: 0.53 },
+                { p: 0.8, x: 0.46 },
+                { p: 1.0, x: 0.72 },
+              ];
+              for (let i = 0; i < stops.length - 1; i++) {
+                if (p >= stops[i].p && p <= stops[i + 1].p) {
+                  const t = smoothstep(stops[i].p, stops[i + 1].p, p);
+                  panX = stops[i].x + (stops[i + 1].x - stops[i].x) * t;
+                  break;
+                }
+              }
+            }
+
+            const rawDx = canvas.width * 0.5 - dw * panX;
+            const dx = Math.round(Math.max(canvas.width - dw, Math.min(0, rawDx)));
+            const topFrac = 0.16 - hW * 0.06 - fW * 0.09;
+            const dy = Math.round(canvas.height * topFrac);
 
             const drawWide = (img: HTMLImageElement, alpha: number) => {
               ctx.globalAlpha = alpha;
-              ctx.drawImage(img, 0, dy, dw, dh);
+              ctx.drawImage(img, dx, dy, dw, dh);
             };
             drawWide(imgA, 1);
             if (imgB && imgB !== imgA && blend > 0.03) {
@@ -247,11 +273,19 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
             }
             ctx.globalAlpha = 1;
 
-            // Fine architectural bronze border hairlines framing top & bottom of wide stage
-            const lineH = Math.max(1, Math.round(dpr));
-            ctx.fillStyle = 'rgba(223, 199, 167, 0.28)';
-            ctx.fillRect(0, dy, canvas.width, lineH);
-            ctx.fillRect(0, dy + Math.round(dh) - lineH, canvas.width, lineH);
+            // Seamless cinema feather fade into obsidian backdrop (no harsh hard borders)
+            const feather = Math.round(dh * 0.16);
+            const topGrad = ctx.createLinearGradient(0, dy, 0, dy + feather);
+            topGrad.addColorStop(0, 'rgba(12, 11, 10, 0.92)');
+            topGrad.addColorStop(1, 'rgba(12, 11, 10, 0)');
+            ctx.fillStyle = topGrad;
+            ctx.fillRect(0, dy, canvas.width, feather);
+
+            const botGrad = ctx.createLinearGradient(0, dy + dh - feather, 0, dy + dh);
+            botGrad.addColorStop(0, 'rgba(12, 11, 10, 0)');
+            botGrad.addColorStop(1, 'rgba(12, 11, 10, 0.94)');
+            ctx.fillStyle = botGrad;
+            ctx.fillRect(0, dy + dh - feather, canvas.width, feather);
           } else {
             const drawCover = (img: HTMLImageElement, alpha: number) => {
               const imgAspect = img.naturalWidth / img.naturalHeight;
@@ -286,7 +320,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
     rafId = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(rafId);
-  }, [scrollProgressRef, totalFrames, profile.finaleRange]);
+  }, [scrollProgressRef, totalFrames, profile.finaleRange, profile.id]);
 
   const px = isPortrait ? 0 : mouse.x * -7;
   const py = isPortrait ? 0 : mouse.y * -4;
