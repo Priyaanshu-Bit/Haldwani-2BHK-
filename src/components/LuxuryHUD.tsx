@@ -50,8 +50,8 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
   const otherProfileLabel =
     profile.id === 'sitara' ? 'View AURELIA Showcase Demo' : 'View SITARA Haldwani Site';
 
-  // Smooth scroll-linked visibility weights anchored to each profile's end sequence
-  const heroVis = 1 - smoothstep(0.04, 0.12, activeProgress);
+  // Smooth scroll-linked visibility weights anchored to each profile's choreography
+  const heroVis = 1 - smoothstep(0.015, 0.14, activeProgress);
   const finaleVis = smoothstep(profile.finaleRange[0], profile.finaleRange[1], activeProgress);
   const formVis = smoothstep(profile.formRange[0], profile.formRange[1], activeProgress);
 
@@ -339,6 +339,14 @@ export const LuxuryHUD: React.FC<LuxuryHUDProps> = ({
             </div>
           </button>
         </footer>
+
+        {/* SILKY 60FPS PROGRESS HAIRLINE ON MOBILE */}
+        <div className="md:hidden absolute bottom-0 left-0 right-0 h-[2px] bg-[#DFC7A7]/12 overflow-hidden">
+          <div
+            className="h-full bg-gradient-to-r from-[#A98656] via-[#DFC7A7] to-[#F3E9D8] origin-left will-change-transform"
+            style={{ transform: `scaleX(${clamp01(activeProgress)})` }}
+          />
+        </div>
       </div>
 
       {/* SLIDE-OVER NAVIGATION DRAWER */}

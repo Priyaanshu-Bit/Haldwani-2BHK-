@@ -6,6 +6,7 @@ interface VideoScrollCanvasProps {
   scrollProgressRef: React.MutableRefObject<number>;
   activeProgress: number;
   timeModeId: string;
+  onInitialBufferReady?: () => void;
 }
 
 function clamp01(v: number) {
@@ -47,6 +48,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
   scrollProgressRef,
   activeProgress,
   timeModeId,
+  onInitialBufferReady,
 }) => {
   const totalFrames = profile.totalFrames;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -59,6 +61,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
   );
   const currentFrameFloat = useRef(0);
   const lastRenderedKey = useRef('');
+  const bufferReadySent = useRef(false);
   const [isMobileClient, setIsMobileClient] = useState(() => detectMobileBandwidth());
 
   useEffect(() => {
@@ -85,41 +88,79 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     let mounted = true;
     imagesRef.current = new Array(totalFrames).fill(null);
     lastRenderedKey.current = '';
+    bufferReadySent.current = false;
     setLoadedCount(0);
 
-    // Wave 1: Hero + Chapter Anchor frames first (< 100KB on mobile -> immediate paint & instant nav)
+    // Wave 1: Hero + main chapter anchors for immediate paint & zero missing jump targets
     const anchors = new Set<number>([1, ...(profile.anchorFrames || [])]);
     const wave1 = Array.from(anchors).filter((f) => f >= 1 && f <= totalFrames);
-
-    // Wave 2: Coarse stride-4 scaffold across entire walkthrough for smooth autoplay & reverse scroll
     const seen = new Set<number>(wave1);
+
+    // Wave 2: Strict sequential first 5 seconds (frames 2..120) so opening playback is locked 24fps smooth
+    const introLimit = Math.min(totalFrames, 120);
     const wave2: number[] = [];
-    for (let i = 1; i <= totalFrames; i += 4) {
+    for (let i = 2; i <= introLimit; i++) {
       if (!seen.has(i)) {
         seen.add(i);
         wave2.push(i);
       }
     }
 
-    const priorityQueue: number[] = [...wave1, ...wave2];
+    // Wave 3: Dense stride-2 forward pass across remainder (121..totalFrames)
+    const wave3: number[] = [];
+    for (let i = introLimit + 1; i <= totalFrames; i += 2) {
+      if (!seen.has(i)) {
+        seen.add(i);
+        wave3.push(i);
+      }
+    }
+
+    const priorityQueue: number[] = [...wave1, ...wave2, ...wave3];
     const remainingPool: number[] = [];
     for (let i = 1; i <= totalFrames; i++) {
       if (!seen.has(i)) remainingPool.push(i);
     }
 
+    const consecutiveStartCount = Math.min(28, totalFrames);
+
+    const checkIntroBuffer = () => {
+      if (bufferReadySent.current || !onInitialBufferReady) return;
+      for (let i = 0; i < consecutiveStartCount; i++) {
+        if (!imagesRef.current[i]) return;
+      }
+      bufferReadySent.current = true;
+      onInitialBufferReady();
+    };
+
     const pickNextFrame = (): number | null => {
+      // If user jumped past intro, immediately prioritize consecutive frames just ahead of focusFrame
+      const curFrame = Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1)) + 1;
+      if (curFrame > introLimit && priorityQueue.length > 0 && priorityQueue[0] > introLimit) {
+        const aheadTarget = Math.min(totalFrames, curFrame + 8);
+        let qBestIdx = -1;
+        let qBestDist = 999999;
+        for (let i = 0; i < Math.min(60, priorityQueue.length); i++) {
+          const d = Math.abs(priorityQueue[i] - aheadTarget);
+          if (d < qBestDist) {
+            qBestDist = d;
+            qBestIdx = i;
+          }
+        }
+        if (qBestIdx >= 0 && qBestDist <= 30) {
+          return priorityQueue.splice(qBestIdx, 1)[0];
+        }
+      }
+
       if (priorityQueue.length > 0) {
         return priorityQueue.shift() ?? null;
       }
       if (remainingPool.length === 0) return null;
 
-      // Bias look-ahead +6 frames so forward autoplay & smooth scrub stay ahead of download queue
-      const focusFrame =
-        Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1)) + 7;
+      const aheadFrame = Math.min(totalFrames, curFrame + 8);
       let bestIdx = 0;
-      let bestDist = Math.abs(remainingPool[0] - focusFrame);
+      let bestDist = Math.abs(remainingPool[0] - aheadFrame);
       for (let i = 1; i < remainingPool.length; i++) {
-        const d = Math.abs(remainingPool[i] - focusFrame);
+        const d = Math.abs(remainingPool[i] - aheadFrame);
         if (d < bestDist) {
           bestDist = d;
           bestIdx = i;
@@ -129,7 +170,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
       return remainingPool.splice(bestIdx, 1)[0];
     };
 
-    const concurrency = isMobileClient ? 6 : 12;
+    const concurrency = isMobileClient ? 8 : 12;
 
     const loadNext = () => {
       if (!mounted) return;
@@ -138,7 +179,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
       const img = new Image();
       img.decoding = 'async';
-      if (frameIdx === 1 && 'fetchPriority' in img) {
+      if (frameIdx <= 6 && 'fetchPriority' in img) {
         (img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = 'high';
       }
       img.src = framePath(activeFramesDir, profile.frameExt, totalFrames, frameIdx);
@@ -147,6 +188,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         imagesRef.current[frameIdx - 1] = img;
         lastRenderedKey.current = '';
         setLoadedCount((c) => c + 1);
+        checkIntroBuffer();
         loadNext();
       };
       img.onerror = () => {
@@ -159,7 +201,15 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     return () => {
       mounted = false;
     };
-  }, [activeFramesDir, profile.frameExt, totalFrames, profile.anchorFrames, isMobileClient, scrollProgressRef]);
+  }, [
+    activeFramesDir,
+    profile.frameExt,
+    totalFrames,
+    profile.anchorFrames,
+    isMobileClient,
+    scrollProgressRef,
+    onInitialBufferReady,
+  ]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia('(pointer: fine)').matches) {
@@ -177,9 +227,6 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
   useEffect(() => {
     let rafId = 0;
-    const isCoarseTouch =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(pointer: coarse)').matches;
 
     const renderLoop = () => {
       const canvas = canvasRef.current;
@@ -196,14 +243,12 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         }
 
         const targetIdx = clamp01(scrollProgressRef.current) * (totalFrames - 1);
-        // Portrait mobile uses App-level autoplay + velocity-clamped reverse smooth glide -> track 1:1
-        const followRate = portraitMode ? 0.92 : isCoarseTouch ? 0.85 : 0.34;
+        const followRate = portraitMode ? 0.96 : 0.36;
         currentFrameFloat.current += (targetIdx - currentFrameFloat.current) * followRate;
-        if (Math.abs(targetIdx - currentFrameFloat.current) < 0.05) {
+        if (Math.abs(targetIdx - currentFrameFloat.current) < 0.04) {
           currentFrameFloat.current = targetIdx;
         }
 
-        // Snap to a single sharp frame (NO alpha double-exposure ghost blending!)
         const exactIdx = Math.round(currentFrameFloat.current);
         let chosenIdx = exactIdx;
         let img = imagesRef.current[exactIdx];
@@ -223,12 +268,11 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         }
 
         const p = clamp01(currentFrameFloat.current / Math.max(1, totalFrames - 1));
-        const renderKey = `${chosenIdx}:${Math.round(p * 300)}:${portraitMode ? 1 : 0}:${w}x${h}`;
+        const renderKey = `${chosenIdx}:${Math.round(p * 600)}:${portraitMode ? 1 : 0}:${w}x${h}`;
 
         if (img && renderKey !== lastRenderedKey.current) {
           lastRenderedKey.current = renderKey;
 
-          // Update lightweight low-res ambient background on portrait phones
           const ambient = ambientCanvasRef.current;
           if (portraitMode && ambient) {
             const actx = ambient.getContext('2d', { alpha: false });
@@ -244,9 +288,8 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
             ctx.clearRect(0, 0, canvas.width, canvas.height);
 
             if (portraitMode) {
-              // Balanced gentle zoom-out (~66% height, ~52% wider FOV than full cover) with subject-centered pan
               const imgAspect = img.naturalWidth / img.naturalHeight;
-              const hW = 1 - smoothstep(0.03, 0.14, p);
+              const hW = 1 - smoothstep(0.015, 0.14, p);
               const fW = smoothstep(profile.finaleRange[0], profile.finaleRange[1], p);
 
               const targetHFrac = 0.66 - fW * 0.10;
@@ -279,7 +322,6 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
               ctx.drawImage(img, dx, dy, dw, dh);
 
-              // Seamless cinema feather fade into obsidian backdrop
               const feather = Math.round(dh * 0.16);
               const topGrad = ctx.createLinearGradient(0, dy, 0, dy + feather);
               topGrad.addColorStop(0, 'rgba(12, 11, 10, 0.92)');
@@ -323,11 +365,10 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
   const px = isPortrait ? 0 : mouse.x * -7;
   const py = isPortrait ? 0 : mouse.y * -4;
 
-  const initialThreshold = Math.min(6, totalFrames);
+  const initialThreshold = Math.min(20, totalFrames);
 
   return (
     <div className="fixed inset-0 z-0 overflow-hidden bg-[#0C0B0A] select-none pointer-events-none">
-      {/* Ambient color-matched soft backdrop on portrait mobile */}
       <canvas
         ref={ambientCanvasRef}
         width={64}
@@ -347,7 +388,6 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         }}
       />
 
-      {/* Quiet-luxury warm obsidian gradient scrim */}
       <div
         className="hidden md:block absolute inset-0"
         style={{
@@ -417,8 +457,8 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
       })}
 
       {loadedCount < initialThreshold && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 glass-panel px-4 py-1.5 rounded-full font-mono-spec text-[10px] tracking-[0.2em] uppercase text-[#DFC7A7]">
-          LOADING TOUR · {Math.round((loadedCount / initialThreshold) * 100)}%
+        <div className="fixed bottom-14 left-1/2 -translate-x-1/2 glass-panel px-4 py-1.5 rounded-full font-mono-spec text-[10px] tracking-[0.2em] uppercase text-[#DFC7A7]">
+          PREPARING 24FPS TOUR · {Math.round((loadedCount / initialThreshold) * 100)}%
         </div>
       )}
     </div>
