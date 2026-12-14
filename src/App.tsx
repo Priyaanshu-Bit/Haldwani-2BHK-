@@ -29,10 +29,12 @@ export function App() {
 
   const renderedProgressRef = useRef(0);
   const targetProgressRef = useRef(0);
+  const bufferedProgressRef = useRef(1);
   const introBufferReadyRef = useRef(false);
   const readyAtTsRef = useRef(0);
   const ignoreScrollUntilRef = useRef(0);
   const lastProgrammaticYRef = useRef(0);
+  const mountedAtZeroResetRef = useRef(false);
 
   useEffect(() => {
     document.title = `${profile.brand.name} ${profile.brand.subtitle} — ${profile.brand.district}`;
@@ -93,6 +95,19 @@ export function App() {
       };
     }
 
+    // Prevent browser scroll restoration from landing mid-page and fighting mobile autoplay
+    if ('scrollRestoration' in history) {
+      history.scrollRestoration = 'manual';
+    }
+    if (!mountedAtZeroResetRef.current) {
+      mountedAtZeroResetRef.current = true;
+      if (window.scrollY > 0) {
+        ignoreScrollUntilRef.current = performance.now() + 360;
+        lastProgrammaticYRef.current = 0;
+        window.scrollTo(0, 0);
+      }
+    }
+
     // Mobile smooth 60fps autoplay + continuous reverse-glide engine (zero scrollTo thrash mid-playback!)
     const mountNow = performance.now();
     if (!introBufferReadyRef.current) {
@@ -109,7 +124,7 @@ export function App() {
     const parkWindowScroll = (p: number) => {
       const targetY = Math.round(Math.max(0, Math.min(1, p)) * getMaxScroll());
       lastProgrammaticYRef.current = targetY;
-      ignoreScrollUntilRef.current = performance.now() + 140;
+      ignoreScrollUntilRef.current = performance.now() + 360;
       window.scrollTo(0, targetY);
     };
 
@@ -134,9 +149,15 @@ export function App() {
 
       const isExpectedPark =
         performance.now() < ignoreScrollUntilRef.current &&
-        Math.abs(currentY - lastProgrammaticYRef.current) <= 28;
+        Math.abs(currentY - lastProgrammaticYRef.current) <= 90;
 
-      if (isExpectedPark) return;
+      // Also ignore stale scrollY=0 composer bounce right after parking mid-tour from Y=0
+      const isStaleZeroBounce =
+        performance.now() < ignoreScrollUntilRef.current &&
+        currentY < 48 &&
+        lastProgrammaticYRef.current > 180;
+
+      if (isExpectedPark || isStaleZeroBounce) return;
 
       if (mobileTourStateRef.current === 'playing') {
         mobileTourStateRef.current = 'paused';
@@ -144,7 +165,8 @@ export function App() {
       }
 
       targetProgressRef.current = p;
-      if (mobileTourStateRef.current === 'completed' && p < 0.985) {
+      // Keep completed end-state sticky unless user genuinely scrolls back above 94%
+      if (mobileTourStateRef.current === 'completed' && p < 0.94) {
         mobileTourStateRef.current = 'paused';
         setMobileTourState('paused');
       }
@@ -160,22 +182,29 @@ export function App() {
       if (state === 'playing') {
         const readyElapsed = now - readyAtTsRef.current;
         if (readyElapsed >= AUTO_START_HOLD_MS) {
-          // Soft sinusoidal ease-in for first 5% and ease-out near 100% finale
-          const edgeEase =
-            p < 0.05
-              ? 0.45 + 0.55 * (p / 0.05)
-              : p > 0.90
-                ? Math.max(0.38, 1 - (p - 0.90) * 6.2)
-                : 1;
+          // Wait cleanly inside loaded buffer if cellular/4G network is slower than 20.5s tour
+          const bufferLimit = bufferedProgressRef.current;
+          const canAdvance = bufferLimit >= 0.995 || p < Math.max(0.03, bufferLimit - 0.015);
 
-          p = Math.min(1, p + (dt / AUTO_TOUR_DURATION_SEC) * edgeEase);
-          renderedProgressRef.current = p;
-          targetProgressRef.current = p;
+          if (canAdvance) {
+            // Soft sinusoidal ease-in for first 5% and ease-out near 100% finale
+            const edgeEase =
+              p < 0.05
+                ? 0.45 + 0.55 * (p / 0.05)
+                : p > 0.90
+                  ? Math.max(0.38, 1 - (p - 0.90) * 6.2)
+                  : 1;
 
-          if (p >= 1) {
-            mobileTourStateRef.current = 'completed';
-            setMobileTourState('completed');
-            parkWindowScroll(1);
+            const nextP = Math.min(1, p + (dt / AUTO_TOUR_DURATION_SEC) * edgeEase);
+            p = bufferLimit >= 0.995 ? nextP : Math.min(nextP, bufferLimit);
+            renderedProgressRef.current = p;
+            targetProgressRef.current = p;
+
+            if (p >= 1) {
+              mobileTourStateRef.current = 'completed';
+              setMobileTourState('completed');
+              parkWindowScroll(1);
+            }
           }
         }
       } else {
@@ -226,7 +255,7 @@ export function App() {
       const curP = renderedProgressRef.current;
       targetProgressRef.current = curP;
       lastProgrammaticYRef.current = Math.round(curP * maxS);
-      ignoreScrollUntilRef.current = performance.now() + 140;
+      ignoreScrollUntilRef.current = performance.now() + 360;
       window.scrollTo(0, lastProgrammaticYRef.current);
       mobileTourStateRef.current = 'paused';
       setMobileTourState('paused');
@@ -239,7 +268,7 @@ export function App() {
       scrollProgressRef.current = 0;
       setActiveProgress(0);
       lastProgrammaticYRef.current = 0;
-      ignoreScrollUntilRef.current = performance.now() + 140;
+      ignoreScrollUntilRef.current = performance.now() + 360;
       window.scrollTo(0, 0);
     }
     readyAtTsRef.current = performance.now() - AUTO_START_HOLD_MS;
@@ -277,6 +306,7 @@ export function App() {
         activeProgress={activeProgress}
         timeModeId={timeModeId}
         onInitialBufferReady={handleInitialBufferReady}
+        bufferedProgressRef={bufferedProgressRef}
       />
 
       <LuxuryHUD

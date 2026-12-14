@@ -7,6 +7,7 @@ interface VideoScrollCanvasProps {
   activeProgress: number;
   timeModeId: string;
   onInitialBufferReady?: () => void;
+  bufferedProgressRef?: React.MutableRefObject<number>;
 }
 
 function clamp01(v: number) {
@@ -49,6 +50,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
   activeProgress,
   timeModeId,
   onInitialBufferReady,
+  bufferedProgressRef,
 }) => {
   const totalFrames = profile.totalFrames;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -60,6 +62,9 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     typeof window !== 'undefined' ? window.innerWidth < window.innerHeight : false
   );
   const currentFrameFloat = useRef(0);
+  const lastRenderedIdxRef = useRef(0);
+  const prevTargetIdxRef = useRef(0);
+  const scrubDirRef = useRef<1 | -1>(1);
   const lastRenderedKey = useRef('');
   const bufferReadySent = useRef(false);
   const [isMobileClient, setIsMobileClient] = useState(() => detectMobileBandwidth());
@@ -88,42 +93,102 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     let mounted = true;
     imagesRef.current = new Array(totalFrames).fill(null);
     lastRenderedKey.current = '';
+    lastRenderedIdxRef.current = 0;
+    prevTargetIdxRef.current = 0;
+    scrubDirRef.current = 1;
     bufferReadySent.current = false;
+    if (bufferedProgressRef) {
+      bufferedProgressRef.current = isMobileClient ? 0 : 1;
+    }
     setLoadedCount(0);
 
-    // Wave 1: Hero + main chapter anchors for immediate paint & zero missing jump targets
-    const anchors = new Set<number>([1, ...(profile.anchorFrames || [])]);
-    const wave1 = Array.from(anchors).filter((f) => f >= 1 && f <= totalFrames);
-    const seen = new Set<number>(wave1);
-
-    // Wave 2: Strict sequential first 5 seconds (frames 2..120) so opening playback is locked 24fps smooth
-    const introLimit = Math.min(totalFrames, 120);
+    const seen = new Set<number>();
+    const wave1: number[] = [];
     const wave2: number[] = [];
-    for (let i = 2; i <= introLimit; i++) {
-      if (!seen.has(i)) {
+
+    if (isMobileClient) {
+      // Mobile Auto-Tour: NEVER load far-future anchors ahead of intermediate frames.
+      // Wave 1: Consecutive first ~1s (1..24) for instant butter-smooth launch
+      const introStart = Math.min(totalFrames, 24);
+      for (let i = 1; i <= introStart; i++) {
         seen.add(i);
-        wave2.push(i);
+        wave1.push(i);
+      }
+      // Wave 2: Clean 12fps backbone strictly forward across the entire tour (~300 frames -> ~4.4MB)
+      for (let i = introStart + 2; i <= totalFrames; i += 2) {
+        if (!seen.has(i)) {
+          seen.add(i);
+          wave2.push(i);
+        }
+      }
+      if (!seen.has(totalFrames)) {
+        seen.add(totalFrames);
+        wave2.push(totalFrames);
+      }
+    } else {
+      // Desktop: Keyframe anchors + dense stride-2 backbone for instant manual nav jumps
+      const anchors = new Set<number>([1, ...(profile.anchorFrames || [])]);
+      for (const f of anchors) {
+        if (f >= 1 && f <= totalFrames && !seen.has(f)) {
+          seen.add(f);
+          wave1.push(f);
+        }
+      }
+      const introLimit = Math.min(totalFrames, 120);
+      for (let i = 2; i <= introLimit; i++) {
+        if (!seen.has(i)) {
+          seen.add(i);
+          wave2.push(i);
+        }
+      }
+      for (let i = introLimit + 1; i <= totalFrames; i += 2) {
+        if (!seen.has(i)) {
+          seen.add(i);
+          wave2.push(i);
+        }
       }
     }
 
-    // Wave 3: Dense stride-2 forward pass across remainder (121..totalFrames)
-    const wave3: number[] = [];
-    for (let i = introLimit + 1; i <= totalFrames; i += 2) {
-      if (!seen.has(i)) {
-        seen.add(i);
-        wave3.push(i);
-      }
-    }
-
-    const priorityQueue: number[] = [...wave1, ...wave2, ...wave3];
+    const priorityQueue: number[] = [...wave1, ...wave2];
     const remainingPool: number[] = [];
     for (let i = 1; i <= totalFrames; i++) {
       if (!seen.has(i)) remainingPool.push(i);
     }
 
-    const consecutiveStartCount = Math.min(28, totalFrames);
+    const consecutiveStartCount = Math.min(isMobileClient ? 20 : 28, totalFrames);
+
+    const updateBufferedFrontier = () => {
+      if (!bufferedProgressRef) return;
+      if (priorityQueue.length === 0 && remainingPool.length === 0) {
+        bufferedProgressRef.current = 1;
+        return;
+      }
+      const startIdx = Math.max(
+        0,
+        Math.min(totalFrames - 1, Math.floor(clamp01(scrollProgressRef.current) * (totalFrames - 1)))
+      );
+      // Advance frontier continuously across 6-frame windows (handles 12fps stride-2 + single transient error safely)
+      let frontier = startIdx;
+      while (frontier < totalFrames - 1) {
+        const winEnd = Math.min(totalFrames - 1, frontier + 6);
+        let hasFrameInWin = false;
+        for (let k = frontier + 1; k <= winEnd; k++) {
+          if (imagesRef.current[k]) {
+            hasFrameInWin = true;
+            frontier = k;
+            break;
+          }
+        }
+        if (!hasFrameInWin) break;
+      }
+      bufferedProgressRef.current = Math.max(
+        bufferedProgressRef.current,
+        frontier / Math.max(1, totalFrames - 1)
+      );
+    };
 
     const checkIntroBuffer = () => {
+      updateBufferedFrontier();
       if (bufferReadySent.current || !onInitialBufferReady) return;
       for (let i = 0; i < consecutiveStartCount; i++) {
         if (!imagesRef.current[i]) return;
@@ -133,38 +198,67 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     };
 
     const pickNextFrame = (): number | null => {
-      // If user jumped past intro, immediately prioritize consecutive frames just ahead of focusFrame
       const curFrame = Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1)) + 1;
-      if (curFrame > introLimit && priorityQueue.length > 0 && priorityQueue[0] > introLimit) {
+
+      if (priorityQueue.length > 0) {
+        if (isMobileClient) {
+          // On mobile: first finish consecutive start frames (1..24), then always pull earliest missing frame
+          // at or ahead of curFrame within [curFrame .. curFrame + 96] so playback NEVER outruns network
+          const first = priorityQueue[0];
+          if (first <= 24) {
+            return priorityQueue.shift() ?? null;
+          }
+          const windowStart = Math.max(1, curFrame - 2);
+          const windowEnd = Math.min(totalFrames, curFrame + 96);
+          let bestIdx = -1;
+          let bestFrame = 999999;
+          for (let i = 0; i < priorityQueue.length; i++) {
+            const f = priorityQueue[i];
+            if (f >= windowStart && f <= windowEnd && f < bestFrame) {
+              bestFrame = f;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx >= 0) {
+            return priorityQueue.splice(bestIdx, 1)[0];
+          }
+          return priorityQueue.shift() ?? null;
+        }
+
+        // Desktop: jump-to-playhead priority across the whole queue
         const aheadTarget = Math.min(totalFrames, curFrame + 8);
         let qBestIdx = -1;
         let qBestDist = 999999;
-        for (let i = 0; i < Math.min(60, priorityQueue.length); i++) {
+        for (let i = 0; i < priorityQueue.length; i++) {
           const d = Math.abs(priorityQueue[i] - aheadTarget);
           if (d < qBestDist) {
             qBestDist = d;
             qBestIdx = i;
           }
         }
-        if (qBestIdx >= 0 && qBestDist <= 30) {
+        if (qBestIdx >= 0 && qBestDist <= 32) {
           return priorityQueue.splice(qBestIdx, 1)[0];
         }
-      }
-
-      if (priorityQueue.length > 0) {
         return priorityQueue.shift() ?? null;
       }
+
       if (remainingPool.length === 0) return null;
 
-      const aheadFrame = Math.min(totalFrames, curFrame + 8);
+      // Upgrade 12fps -> full 24fps starting immediately ahead of playhead
+      const aheadFrame = Math.min(totalFrames, curFrame + 4);
       let bestIdx = 0;
       let bestDist = Math.abs(remainingPool[0] - aheadFrame);
       for (let i = 1; i < remainingPool.length; i++) {
-        const d = Math.abs(remainingPool[i] - aheadFrame);
-        if (d < bestDist) {
-          bestDist = d;
+        const f = remainingPool[i];
+        const rawDist = f - curFrame;
+        const score = rawDist >= 0 ? rawDist : 10000 + Math.abs(rawDist);
+        const curBestF = remainingPool[bestIdx];
+        const curRawDist = curBestF - curFrame;
+        const bestScore = curRawDist >= 0 ? curRawDist : 10000 + Math.abs(curRawDist);
+        if (score < bestScore) {
+          bestDist = Math.abs(f - aheadFrame);
           bestIdx = i;
-          if (d <= 1) break;
+          if (bestDist <= 1 && rawDist >= 0) break;
         }
       }
       return remainingPool.splice(bestIdx, 1)[0];
@@ -192,7 +286,10 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         loadNext();
       };
       img.onerror = () => {
-        if (mounted) loadNext();
+        if (mounted) {
+          updateBufferedFrontier();
+          loadNext();
+        }
       };
     };
 
@@ -209,6 +306,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     isMobileClient,
     scrollProgressRef,
     onInitialBufferReady,
+    bufferedProgressRef,
   ]);
 
   useEffect(() => {
@@ -243,16 +341,61 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         }
 
         const targetIdx = clamp01(scrollProgressRef.current) * (totalFrames - 1);
-        const followRate = portraitMode ? 0.96 : 0.36;
-        currentFrameFloat.current += (targetIdx - currentFrameFloat.current) * followRate;
-        if (Math.abs(targetIdx - currentFrameFloat.current) < 0.04) {
+        const deltaTarget = targetIdx - prevTargetIdxRef.current;
+        if (Math.abs(deltaTarget) > 45) {
+          // Instant reset/jump (e.g. REPLAY or nav shortcut): realign frame & monotonic state immediately
           currentFrameFloat.current = targetIdx;
+          lastRenderedIdxRef.current = Math.round(targetIdx);
+          scrubDirRef.current = 1;
+        } else {
+          if (deltaTarget > 0.12) scrubDirRef.current = 1;
+          else if (deltaTarget < -0.12) scrubDirRef.current = -1;
+
+          const followRate = portraitMode ? 0.96 : 0.36;
+          currentFrameFloat.current += (targetIdx - currentFrameFloat.current) * followRate;
+          if (Math.abs(targetIdx - currentFrameFloat.current) < 0.04) {
+            currentFrameFloat.current = targetIdx;
+          }
         }
+        prevTargetIdxRef.current = targetIdx;
 
         const exactIdx = Math.round(currentFrameFloat.current);
         let chosenIdx = exactIdx;
         let img = imagesRef.current[exactIdx];
-        if (!img) {
+
+        if (isMobileClient && scrubDirRef.current === 1 && imagesRef.current[lastRenderedIdxRef.current]) {
+          // Strict monotonic forward clamp on mobile: never jump backward while progressing forward
+          if (!img || chosenIdx < lastRenderedIdxRef.current) {
+            img = null;
+            for (let k = exactIdx; k >= lastRenderedIdxRef.current; k--) {
+              if (imagesRef.current[k]) {
+                chosenIdx = k;
+                img = imagesRef.current[k];
+                break;
+              }
+            }
+            if (!img) {
+              chosenIdx = lastRenderedIdxRef.current;
+              img = imagesRef.current[chosenIdx];
+            }
+          }
+        } else if (isMobileClient && scrubDirRef.current === -1 && imagesRef.current[lastRenderedIdxRef.current]) {
+          // Strict monotonic reverse clamp on mobile: never jump forward past lastRenderedIdx while reversing
+          if (!img || chosenIdx > lastRenderedIdxRef.current) {
+            img = null;
+            for (let k = exactIdx; k <= lastRenderedIdxRef.current; k++) {
+              if (imagesRef.current[k]) {
+                chosenIdx = k;
+                img = imagesRef.current[k];
+                break;
+              }
+            }
+            if (!img) {
+              chosenIdx = lastRenderedIdxRef.current;
+              img = imagesRef.current[chosenIdx];
+            }
+          }
+        } else if (!img) {
           for (let offset = 1; offset < totalFrames; offset++) {
             if (exactIdx - offset >= 0 && imagesRef.current[exactIdx - offset]) {
               chosenIdx = exactIdx - offset;
@@ -265,6 +408,10 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
               break;
             }
           }
+        }
+
+        if (img) {
+          lastRenderedIdxRef.current = chosenIdx;
         }
 
         const p = clamp01(currentFrameFloat.current / Math.max(1, totalFrames - 1));
@@ -303,7 +450,9 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
                   { p: 0.2, x: 0.50 },
                   { p: 0.4, x: 0.39 },
                   { p: 0.6, x: 0.53 },
-                  { p: 0.8, x: 0.46 },
+                  { p: 0.71, x: 0.64 },
+                  { p: 0.80, x: 0.48 },
+                  { p: 0.91, x: 0.36 },
                   { p: 1.0, x: 0.72 },
                 ];
                 for (let i = 0; i < stops.length - 1; i++) {
@@ -360,7 +509,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
     rafId = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(rafId);
-  }, [scrollProgressRef, totalFrames, profile.finaleRange, profile.id]);
+  }, [scrollProgressRef, totalFrames, profile.finaleRange, profile.id, isMobileClient]);
 
   const px = isPortrait ? 0 : mouse.x * -7;
   const py = isPortrait ? 0 : mouse.y * -4;

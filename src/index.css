@@ -15,6 +15,7 @@
     color: #f5efe6;
     font-family: var(--font-sans);
     overflow-x: hidden;
+    overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
   }
 }
