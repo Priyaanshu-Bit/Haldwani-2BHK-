@@ -23,6 +23,24 @@
       ]
     },
     {
+      "source": "/frames_sitara_pack/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/frames_sitara_mobile_pack/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/frames_video/(.*)",
       "headers": [
         {

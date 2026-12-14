@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "pack": "node scripts/pack_frames.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

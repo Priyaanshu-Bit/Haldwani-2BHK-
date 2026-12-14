@@ -4,14 +4,15 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { VideoScrollCanvas } from './components/VideoScrollCanvas';
 import { LuxuryHUD, MobileTourState } from './components/LuxuryHUD';
+import { PreloaderCurtain, LoadPhase } from './components/PreloaderCurtain';
 import { getActivePropertyProfile } from './data/propertyConfig';
 
 gsap.registerPlugin(ScrollTrigger);
 
-const AUTO_TOUR_DURATION_SEC = 20.5;
-const AUTO_START_HOLD_MS = 650;
-const REVERSE_MAX_SPEED_PER_SEC = 0.068; // Smooth reverse flythrough capped safely inside 24fps density
-const FORWARD_MAX_SPEED_PER_SEC = 0.105;
+const AUTO_TOUR_DURATION_SEC = 16.0;
+const AUTO_START_HOLD_MS = 450;
+const REVERSE_MAX_SPEED_PER_SEC = 0.088; // Smooth ~28% faster reverse glide inside 24fps density
+const FORWARD_MAX_SPEED_PER_SEC = 0.135;
 
 export function App() {
   const profile = useMemo(() => getActivePropertyProfile(), []);
@@ -29,12 +30,17 @@ export function App() {
 
   const renderedProgressRef = useRef(0);
   const targetProgressRef = useRef(0);
-  const bufferedProgressRef = useRef(1);
-  const introBufferReadyRef = useRef(false);
+  const tourReadyRef = useRef(false);
   const readyAtTsRef = useRef(0);
   const ignoreScrollUntilRef = useRef(0);
   const lastProgrammaticYRef = useRef(0);
   const mountedAtZeroResetRef = useRef(false);
+
+  const [tourReady, setTourReady] = useState(false);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [loadPhase, setLoadPhase] = useState<LoadPhase>('downloading');
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     document.title = `${profile.brand.name} ${profile.brand.subtitle} — ${profile.brand.district}`;
@@ -52,15 +58,51 @@ export function App() {
     mobileTourStateRef.current = mobileTourState;
   }, [mobileTourState]);
 
-  const handleInitialBufferReady = useCallback(() => {
-    if (!introBufferReadyRef.current) {
-      introBufferReadyRef.current = true;
+  const handleLoadProgress = useCallback((progress: number, phase: LoadPhase) => {
+    setLoadProgress((prev) => (phase === 'downloading' && progress < prev ? prev : progress));
+    setLoadPhase(phase);
+  }, []);
+
+  const handleLoadError = useCallback((message: string) => {
+    setLoadError(message);
+  }, []);
+
+  const handleTourReady = useCallback(() => {
+    if (!tourReadyRef.current) {
+      tourReadyRef.current = true;
       readyAtTsRef.current = performance.now();
+      setTourReady(true);
     }
   }, []);
 
+  const handleRetryLoad = useCallback(() => {
+    tourReadyRef.current = false;
+    renderedProgressRef.current = 0;
+    targetProgressRef.current = 0;
+    scrollProgressRef.current = 0;
+    setActiveProgress(0);
+    setTourReady(false);
+    setLoadError(null);
+    setLoadProgress(0);
+    setLoadPhase('downloading');
+    setLoadAttempt((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.style.overflow = tourReady ? '' : 'hidden';
+    document.body.style.overflow = tourReady ? '' : 'hidden';
+    if (tourReady) {
+      ScrollTrigger.refresh();
+    }
+    return () => {
+      document.documentElement.style.overflow = '';
+      document.body.style.overflow = '';
+    };
+  }, [tourReady]);
+
   useEffect(() => {
     if (!isMobileView) {
+      if (!tourReady) return;
       const lenis = new Lenis({
         duration: 1.05,
         easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
@@ -108,11 +150,8 @@ export function App() {
       }
     }
 
-    // Mobile smooth 60fps autoplay + continuous reverse-glide engine (zero scrollTo thrash mid-playback!)
+    // Mobile smooth 60fps autoplay + continuous reverse-glide engine (starts ONLY after 100% preload!)
     const mountNow = performance.now();
-    if (!introBufferReadyRef.current) {
-      readyAtTsRef.current = mountNow + 1200; // Fallback gate if network is slow
-    }
 
     let rafId = 0;
     let lastTs = mountNow;
@@ -129,6 +168,7 @@ export function App() {
     };
 
     const onUserTouchStart = (e: Event) => {
+      if (!tourReadyRef.current) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('button, a, input, select, textarea')) return;
 
@@ -143,6 +183,7 @@ export function App() {
     };
 
     const onManualScroll = () => {
+      if (!tourReadyRef.current) return;
       const maxS = getMaxScroll();
       const currentY = window.scrollY;
       const p = Math.max(0, Math.min(1, currentY / maxS));
@@ -180,13 +221,9 @@ export function App() {
       const state = mobileTourStateRef.current;
 
       if (state === 'playing') {
-        const readyElapsed = now - readyAtTsRef.current;
-        if (readyElapsed >= AUTO_START_HOLD_MS) {
-          // Wait cleanly inside loaded buffer if cellular/4G network is slower than 20.5s tour
-          const bufferLimit = bufferedProgressRef.current;
-          const canAdvance = bufferLimit >= 0.995 || p < Math.max(0.03, bufferLimit - 0.015);
-
-          if (canAdvance) {
+        if (tourReadyRef.current) {
+          const readyElapsed = now - readyAtTsRef.current;
+          if (readyElapsed >= AUTO_START_HOLD_MS) {
             // Soft sinusoidal ease-in for first 5% and ease-out near 100% finale
             const edgeEase =
               p < 0.05
@@ -195,8 +232,7 @@ export function App() {
                   ? Math.max(0.38, 1 - (p - 0.90) * 6.2)
                   : 1;
 
-            const nextP = Math.min(1, p + (dt / AUTO_TOUR_DURATION_SEC) * edgeEase);
-            p = bufferLimit >= 0.995 ? nextP : Math.min(nextP, bufferLimit);
+            p = Math.min(1, p + (dt / AUTO_TOUR_DURATION_SEC) * edgeEase);
             renderedProgressRef.current = p;
             targetProgressRef.current = p;
 
@@ -215,11 +251,11 @@ export function App() {
           p = target;
         } else if (diff < 0) {
           const maxStep = REVERSE_MAX_SPEED_PER_SEC * dt;
-          const eased = diff * Math.min(1, dt * 3.8);
+          const eased = diff * Math.min(1, dt * 4.8);
           p = Math.max(target, p + Math.max(-maxStep, eased));
         } else {
           const maxStep = FORWARD_MAX_SPEED_PER_SEC * dt;
-          const eased = diff * Math.min(1, dt * 5.2);
+          const eased = diff * Math.min(1, dt * 6.5);
           p = Math.min(target, p + Math.min(maxStep, eased));
         }
         renderedProgressRef.current = p;
@@ -247,9 +283,10 @@ export function App() {
       window.removeEventListener('wheel', onUserTouchStart);
       window.removeEventListener('scroll', onManualScroll);
     };
-  }, [isMobileView]);
+  }, [isMobileView, tourReady]);
 
   const handleToggleMobileTour = useCallback(() => {
+    if (!tourReadyRef.current) return;
     const maxS = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
     if (mobileTourStateRef.current === 'playing') {
       const curP = renderedProgressRef.current;
@@ -277,6 +314,7 @@ export function App() {
   }, []);
 
   const handleJumpTo = (progress: number) => {
+    if (!tourReadyRef.current) return;
     const clamped = Math.max(0, Math.min(1, progress));
     const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
     const targetY = clamped * maxScroll;
@@ -305,8 +343,19 @@ export function App() {
         scrollProgressRef={scrollProgressRef}
         activeProgress={activeProgress}
         timeModeId={timeModeId}
-        onInitialBufferReady={handleInitialBufferReady}
-        bufferedProgressRef={bufferedProgressRef}
+        loadAttempt={loadAttempt}
+        onLoadProgress={handleLoadProgress}
+        onLoadError={handleLoadError}
+        onTourReady={handleTourReady}
+      />
+
+      <PreloaderCurtain
+        profile={profile}
+        progress={loadProgress}
+        phase={loadPhase}
+        visible={!tourReady}
+        error={loadError}
+        onRetry={handleRetryLoad}
       />
 
       <LuxuryHUD

@@ -1,13 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PropertyProfile } from '../data/propertyConfig';
+import { downloadPackedFrames } from '../utils/framePackLoader';
+import { LoadPhase } from './PreloaderCurtain';
+
+type FrameSource = CanvasImageSource;
 
 interface VideoScrollCanvasProps {
   profile: PropertyProfile;
   scrollProgressRef: React.MutableRefObject<number>;
   activeProgress: number;
   timeModeId: string;
-  onInitialBufferReady?: () => void;
-  bufferedProgressRef?: React.MutableRefObject<number>;
+  loadAttempt?: number;
+  onLoadProgress?: (progress: number, phase: LoadPhase) => void;
+  onLoadError?: (message: string) => void;
+  onTourReady?: () => void;
 }
 
 function clamp01(v: number) {
@@ -19,7 +25,6 @@ function smoothstep(e0: number, e1: number, x: number) {
   return t * t * (3 - 2 * t);
 }
 
-/** Smooth bell visibility: fades in [in0..in1], fades out [out0..out1] */
 function windowVis(x: number, in0: number, in1: number, out0: number, out1: number) {
   return smoothstep(in0, in1, x) * (1 - smoothstep(out0, out1, x));
 }
@@ -48,7 +53,46 @@ function framePath(
 ) {
   const clamped = Math.max(1, Math.min(totalFrames, index));
   const base = `${framesDir}/frame_${String(clamped).padStart(4, '0')}.${ext}`;
-  return cacheVersion ? `${base}?v=${cacheVersion}` : base;
+  return cacheVersion ? `${base}?v=${encodeURIComponent(cacheVersion)}` : base;
+}
+
+function getSourceDimensions(src: FrameSource): { width: number; height: number } {
+  if (src instanceof HTMLImageElement) {
+    return { width: src.naturalWidth, height: src.naturalHeight };
+  }
+  if (src instanceof ImageBitmap) {
+    return { width: src.width, height: src.height };
+  }
+  return { width: 1280, height: 720 };
+}
+
+function releaseFrameSource(src: FrameSource | undefined) {
+  if (src && typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) {
+    src.close();
+  }
+}
+
+async function decodeBlobToSource(blob: Blob): Promise<FrameSource> {
+  if (typeof createImageBitmap === 'function') {
+    return createImageBitmap(blob);
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = objectUrl;
+    if (typeof img.decode === 'function') {
+      await img.decode();
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Image load failed'));
+      });
+    }
+    return img;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
@@ -56,25 +100,40 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
   scrollProgressRef,
   activeProgress,
   timeModeId,
-  onInitialBufferReady,
-  bufferedProgressRef,
+  loadAttempt = 0,
+  onLoadProgress,
+  onLoadError,
+  onTourReady,
 }) => {
   const totalFrames = profile.totalFrames;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const ambientCanvasRef = useRef<HTMLCanvasElement>(null);
-  const imagesRef = useRef<(HTMLImageElement | null)[]>(new Array(totalFrames).fill(null));
-  const [loadedCount, setLoadedCount] = useState(0);
-  const [mouse, setMouse] = useState({ x: 0, y: 0 });
-  const [isPortrait, setIsPortrait] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < window.innerHeight : false
-  );
+
+  const blobsRef = useRef<(Blob | null)[]>(new Array(totalFrames).fill(null));
+  const decodedCacheRef = useRef<Map<number, FrameSource>>(new Map());
+  const inFlightDecodesRef = useRef<Set<number>>(new Set());
+  const activeDecodeCountRef = useRef(0);
+  const lastDrawnIdxRef = useRef(0);
   const currentFrameFloat = useRef(0);
   const lastRenderedIdxRef = useRef(0);
   const prevTargetIdxRef = useRef(0);
   const scrubDirRef = useRef<1 | -1>(1);
   const lastRenderedKey = useRef('');
-  const bufferReadySent = useRef(false);
+  const scheduleWindowRef = useRef<(centerIdx: number, dir: 1 | -1) => void>(() => {});
+
+  const [mouse, setMouse] = useState({ x: 0, y: 0 });
+  const [isPortrait, setIsPortrait] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < window.innerHeight : false
+  );
   const [isMobileClient, setIsMobileClient] = useState(() => detectMobileBandwidth());
+
+  const pinnedAnchorIndices = useMemo(() => {
+    const set = new Set<number>([0]);
+    for (const f of profile.anchorFrames || []) {
+      if (f >= 1 && f <= totalFrames) set.add(f - 1);
+    }
+    return set;
+  }, [profile.anchorFrames, totalFrames]);
 
   useEffect(() => {
     const onResize = () => {
@@ -87,6 +146,8 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  const activePackDir =
+    isMobileClient && profile.mobilePackDir ? profile.mobilePackDir : profile.packDir;
   const activeFramesDir =
     isMobileClient && profile.mobileFramesDir ? profile.mobileFramesDir : profile.framesDir;
 
@@ -98,229 +159,258 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
   useEffect(() => {
     let mounted = true;
-    imagesRef.current = new Array(totalFrames).fill(null);
-    lastRenderedKey.current = '';
-    lastRenderedIdxRef.current = 0;
-    prevTargetIdxRef.current = 0;
-    scrubDirRef.current = 1;
-    bufferReadySent.current = false;
-    if (bufferedProgressRef) {
-      bufferedProgressRef.current = isMobileClient ? 0 : 1;
-    }
-    setLoadedCount(0);
+    const abortCtrl = new AbortController();
 
-    const seen = new Set<number>();
-    const wave1: number[] = [];
-    const wave2: number[] = [];
-
-    if (isMobileClient) {
-      // Mobile Auto-Tour: NEVER load far-future anchors ahead of intermediate frames.
-      // Wave 1: Consecutive first ~1s (1..24) for instant butter-smooth launch
-      const introStart = Math.min(totalFrames, 24);
-      for (let i = 1; i <= introStart; i++) {
-        seen.add(i);
-        wave1.push(i);
+    const clearCaches = () => {
+      for (const src of decodedCacheRef.current.values()) {
+        releaseFrameSource(src);
       }
-      // Wave 2: Clean 12fps backbone strictly forward across the entire tour (~300 frames -> ~4.4MB)
-      for (let i = introStart + 2; i <= totalFrames; i += 2) {
-        if (!seen.has(i)) {
-          seen.add(i);
-          wave2.push(i);
-        }
-      }
-      if (!seen.has(totalFrames)) {
-        seen.add(totalFrames);
-        wave2.push(totalFrames);
-      }
-    } else {
-      // Desktop: Keyframe anchors + dense stride-2 backbone for instant manual nav jumps
-      const anchors = new Set<number>([1, ...(profile.anchorFrames || [])]);
-      for (const f of anchors) {
-        if (f >= 1 && f <= totalFrames && !seen.has(f)) {
-          seen.add(f);
-          wave1.push(f);
-        }
-      }
-      const introLimit = Math.min(totalFrames, 120);
-      for (let i = 2; i <= introLimit; i++) {
-        if (!seen.has(i)) {
-          seen.add(i);
-          wave2.push(i);
-        }
-      }
-      for (let i = introLimit + 1; i <= totalFrames; i += 2) {
-        if (!seen.has(i)) {
-          seen.add(i);
-          wave2.push(i);
-        }
-      }
-    }
-
-    const priorityQueue: number[] = [...wave1, ...wave2];
-    const remainingPool: number[] = [];
-    for (let i = 1; i <= totalFrames; i++) {
-      if (!seen.has(i)) remainingPool.push(i);
-    }
-
-    const consecutiveStartCount = Math.min(isMobileClient ? 20 : 28, totalFrames);
-
-    const updateBufferedFrontier = () => {
-      if (!bufferedProgressRef) return;
-      if (priorityQueue.length === 0 && remainingPool.length === 0) {
-        bufferedProgressRef.current = 1;
-        return;
-      }
-      const startIdx = Math.max(
-        0,
-        Math.min(totalFrames - 1, Math.floor(clamp01(scrollProgressRef.current) * (totalFrames - 1)))
-      );
-      // Advance frontier continuously across 6-frame windows (handles 12fps stride-2 + single transient error safely)
-      let frontier = startIdx;
-      while (frontier < totalFrames - 1) {
-        const winEnd = Math.min(totalFrames - 1, frontier + 6);
-        let hasFrameInWin = false;
-        for (let k = frontier + 1; k <= winEnd; k++) {
-          if (imagesRef.current[k]) {
-            hasFrameInWin = true;
-            frontier = k;
-            break;
-          }
-        }
-        if (!hasFrameInWin) break;
-      }
-      bufferedProgressRef.current = Math.max(
-        bufferedProgressRef.current,
-        frontier / Math.max(1, totalFrames - 1)
-      );
+      decodedCacheRef.current.clear();
+      inFlightDecodesRef.current.clear();
+      activeDecodeCountRef.current = 0;
+      blobsRef.current = new Array(totalFrames).fill(null);
+      lastRenderedKey.current = '';
+      lastRenderedIdxRef.current = 0;
+      lastDrawnIdxRef.current = 0;
+      prevTargetIdxRef.current = 0;
+      scrubDirRef.current = 1;
     };
 
-    const checkIntroBuffer = () => {
-      updateBufferedFrontier();
-      if (bufferReadySent.current || !onInitialBufferReady) return;
-      for (let i = 0; i < consecutiveStartCount; i++) {
-        if (!imagesRef.current[i]) return;
+    clearCaches();
+    onLoadProgress?.(0, 'downloading');
+
+    const evictIfOverBudget = (centerIdx: number, dir: 1 | -1) => {
+      const maxBitmaps = isMobileClient ? 62 : 76;
+      if (decodedCacheRef.current.size < maxBitmaps) return;
+
+      const winMin = centerIdx - (dir === -1 ? 42 : 14);
+      const winMax = centerIdx + (dir === 1 ? 44 : 14);
+
+      let evictIdx = -1;
+      let maxDist = -1;
+      for (const idx of decodedCacheRef.current.keys()) {
+        if (idx === lastDrawnIdxRef.current || pinnedAnchorIndices.has(idx)) continue;
+        if (idx >= winMin && idx <= winMax) continue;
+        const dist = Math.abs(idx - centerIdx);
+        if (dist > maxDist) {
+          maxDist = dist;
+          evictIdx = idx;
+        }
       }
-      bufferReadySent.current = true;
-      onInitialBufferReady();
+
+      if (evictIdx >= 0) {
+        const old = decodedCacheRef.current.get(evictIdx);
+        decodedCacheRef.current.delete(evictIdx);
+        releaseFrameSource(old);
+      }
     };
 
-    const pickNextFrame = (): number | null => {
-      const curFrame = Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1)) + 1;
+    const scheduleDecodeWindow = (centerIdx: number, dir: 1 | -1) => {
+      if (!mounted || blobsRef.current.length === 0) return;
 
-      if (priorityQueue.length > 0) {
-        if (isMobileClient) {
-          // On mobile: first finish consecutive start frames (1..24), then always pull earliest missing frame
-          // at or ahead of curFrame within [curFrame .. curFrame + 96] so playback NEVER outruns network
-          const first = priorityQueue[0];
-          if (first <= 24) {
-            return priorityQueue.shift() ?? null;
-          }
-          const windowStart = Math.max(1, curFrame - 2);
-          const windowEnd = Math.min(totalFrames, curFrame + 96);
-          let bestIdx = -1;
-          let bestFrame = 999999;
-          for (let i = 0; i < priorityQueue.length; i++) {
-            const f = priorityQueue[i];
-            if (f >= windowStart && f <= windowEnd && f < bestFrame) {
-              bestFrame = f;
-              bestIdx = i;
+      const ahead = dir === 1 ? (isMobileClient ? 38 : 44) : 10;
+      const behind = dir === -1 ? (isMobileClient ? 36 : 42) : 8;
+      const desired: number[] = [];
+
+      // Prioritize direction of motion first from center outward
+      if (dir === 1) {
+        for (let d = 0; d <= ahead; d++) {
+          const i = centerIdx + d;
+          if (i < totalFrames) desired.push(i);
+        }
+        for (let d = 1; d <= behind; d++) {
+          const i = centerIdx - d;
+          if (i >= 0) desired.push(i);
+        }
+      } else {
+        for (let d = 0; d <= behind; d++) {
+          const i = centerIdx - d;
+          if (i >= 0) desired.push(i);
+        }
+        for (let d = 1; d <= ahead; d++) {
+          const i = centerIdx + d;
+          if (i < totalFrames) desired.push(i);
+        }
+      }
+
+      const maxDecodeConcurrency = 6;
+      for (const idx of desired) {
+        if (activeDecodeCountRef.current >= maxDecodeConcurrency) break;
+        if (decodedCacheRef.current.has(idx) || inFlightDecodesRef.current.has(idx)) continue;
+        const blob = blobsRef.current[idx];
+        if (!blob) continue;
+
+        inFlightDecodesRef.current.add(idx);
+        activeDecodeCountRef.current += 1;
+
+        decodeBlobToSource(blob)
+          .then((src) => {
+            if (!mounted) {
+              releaseFrameSource(src);
+              return;
+            }
+            evictIfOverBudget(
+              Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1)),
+              scrubDirRef.current
+            );
+            decodedCacheRef.current.set(idx, src);
+            lastRenderedKey.current = '';
+          })
+          .catch(() => {
+            // Skip failed frame gracefully; fallback finds nearest neighbor
+          })
+          .finally(() => {
+            inFlightDecodesRef.current.delete(idx);
+            activeDecodeCountRef.current = Math.max(0, activeDecodeCountRef.current - 1);
+            if (mounted) {
+              const curCenter = Math.round(clamp01(scrollProgressRef.current) * (totalFrames - 1));
+              scheduleDecodeWindow(curCenter, scrubDirRef.current);
+            }
+          });
+      }
+    };
+
+    scheduleWindowRef.current = scheduleDecodeWindow;
+
+    const loadPackFlow = async (packDir: string) => {
+      try {
+        const blobs = await downloadPackedFrames({
+          packDir,
+          cacheVersion: profile.cacheVersion,
+          expectedFrames: totalFrames,
+          signal: abortCtrl.signal,
+          onProgress: (frac) => {
+            if (mounted) onLoadProgress?.(frac * 0.88, 'downloading');
+          },
+        });
+        if (!mounted) return;
+        blobsRef.current = blobs;
+
+        onLoadProgress?.(0.88, 'decoding');
+
+        // Pre-decode opening 45 frames (~2s) + all pinned chapter anchors before lifting the curtain
+        const warmSet = new Set<number>();
+        const warmLimit = Math.min(totalFrames, 45);
+        for (let i = 0; i < warmLimit; i++) warmSet.add(i);
+        for (const a of pinnedAnchorIndices) warmSet.add(a);
+
+        const warmList = Array.from(warmSet);
+        let decodedWarm = 0;
+        const workerCount = 6;
+        let cursor = 0;
+
+        const runWarmWorker = async () => {
+          while (mounted) {
+            const pos = cursor++;
+            if (pos >= warmList.length) break;
+            const idx = warmList[pos];
+            const blob = blobs[idx];
+            if (!blob) {
+              decodedWarm += 1;
+              continue;
+            }
+            try {
+              const src = await decodeBlobToSource(blob);
+              if (!mounted) {
+                releaseFrameSource(src);
+                return;
+              }
+              decodedCacheRef.current.set(idx, src);
+            } catch {
+              // Non-fatal decode error
+            }
+            decodedWarm += 1;
+            if (mounted) {
+              const decFrac = decodedWarm / Math.max(1, warmList.length);
+              onLoadProgress?.(0.88 + decFrac * 0.12, 'decoding');
             }
           }
-          if (bestIdx >= 0) {
-            return priorityQueue.splice(bestIdx, 1)[0];
-          }
-          return priorityQueue.shift() ?? null;
-        }
+        };
 
-        // Desktop: jump-to-playhead priority across the whole queue
-        const aheadTarget = Math.min(totalFrames, curFrame + 8);
-        let qBestIdx = -1;
-        let qBestDist = 999999;
-        for (let i = 0; i < priorityQueue.length; i++) {
-          const d = Math.abs(priorityQueue[i] - aheadTarget);
-          if (d < qBestDist) {
-            qBestDist = d;
-            qBestIdx = i;
-          }
-        }
-        if (qBestIdx >= 0 && qBestDist <= 32) {
-          return priorityQueue.splice(qBestIdx, 1)[0];
-        }
-        return priorityQueue.shift() ?? null;
-      }
-
-      if (remainingPool.length === 0) return null;
-
-      // Upgrade 12fps -> full 24fps starting immediately ahead of playhead
-      const aheadFrame = Math.min(totalFrames, curFrame + 4);
-      let bestIdx = 0;
-      let bestDist = Math.abs(remainingPool[0] - aheadFrame);
-      for (let i = 1; i < remainingPool.length; i++) {
-        const f = remainingPool[i];
-        const rawDist = f - curFrame;
-        const score = rawDist >= 0 ? rawDist : 10000 + Math.abs(rawDist);
-        const curBestF = remainingPool[bestIdx];
-        const curRawDist = curBestF - curFrame;
-        const bestScore = curRawDist >= 0 ? curRawDist : 10000 + Math.abs(curRawDist);
-        if (score < bestScore) {
-          bestDist = Math.abs(f - aheadFrame);
-          bestIdx = i;
-          if (bestDist <= 1 && rawDist >= 0) break;
-        }
-      }
-      return remainingPool.splice(bestIdx, 1)[0];
-    };
-
-    const concurrency = isMobileClient ? 8 : 12;
-
-    const loadNext = () => {
-      if (!mounted) return;
-      const frameIdx = pickNextFrame();
-      if (frameIdx === null) return;
-
-      const img = new Image();
-      img.decoding = 'async';
-      if (frameIdx <= 6 && 'fetchPriority' in img) {
-        (img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = 'high';
-      }
-      img.src = framePath(
-        activeFramesDir,
-        profile.frameExt,
-        totalFrames,
-        frameIdx,
-        profile.cacheVersion
-      );
-      img.onload = () => {
+        await Promise.all(Array.from({ length: workerCount }, runWarmWorker));
         if (!mounted) return;
-        imagesRef.current[frameIdx - 1] = img;
+
         lastRenderedKey.current = '';
-        setLoadedCount((c) => c + 1);
-        checkIntroBuffer();
-        loadNext();
-      };
-      img.onerror = () => {
-        if (mounted) {
-          updateBufferedFrontier();
-          loadNext();
-        }
-      };
+        onLoadProgress?.(1, 'ready');
+        onTourReady?.();
+      } catch (err) {
+        if (!mounted || (err instanceof DOMException && err.name === 'AbortError')) return;
+        onLoadError?.('Unable to buffer walkthrough frames. Please check your connection and retry.');
+      }
     };
 
-    for (let k = 0; k < concurrency; k++) loadNext();
+    const loadIndividualFlow = () => {
+      scheduleWindowRef.current = () => {};
+      let completed = 0;
+      const queue = Array.from({ length: totalFrames }, (_, idx) => idx);
+      const concurrency = isMobileClient ? 8 : 12;
+
+      const pump = () => {
+        if (!mounted) return;
+        const idx = queue.shift();
+        if (idx === undefined) return;
+
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = framePath(
+          activeFramesDir,
+          profile.frameExt,
+          totalFrames,
+          idx + 1,
+          profile.cacheVersion
+        );
+        const finalize = () => {
+          if (!mounted) return;
+          completed += 1;
+          onLoadProgress?.(completed / totalFrames, completed >= totalFrames ? 'ready' : 'downloading');
+          if (completed >= totalFrames) {
+            onTourReady?.();
+          } else {
+            pump();
+          }
+        };
+
+        img.onload = () => {
+          if (!mounted) return;
+          decodedCacheRef.current.set(idx, img);
+          lastRenderedKey.current = '';
+          if (typeof img.decode === 'function') {
+            img.decode().catch(() => {}).finally(finalize);
+          } else {
+            finalize();
+          }
+        };
+        img.onerror = finalize;
+      };
+
+      for (let i = 0; i < concurrency; i++) pump();
+    };
+
+    if (activePackDir) {
+      void loadPackFlow(activePackDir);
+    } else {
+      loadIndividualFlow();
+    }
 
     return () => {
       mounted = false;
+      abortCtrl.abort();
+      scheduleWindowRef.current = () => {};
+      clearCaches();
     };
   }, [
+    activePackDir,
     activeFramesDir,
     profile.frameExt,
     profile.cacheVersion,
     totalFrames,
-    profile.anchorFrames,
     isMobileClient,
+    loadAttempt,
+    pinnedAnchorIndices,
     scrollProgressRef,
-    onInitialBufferReady,
-    bufferedProgressRef,
+    onLoadProgress,
+    onLoadError,
+    onTourReady,
   ]);
 
   useEffect(() => {
@@ -357,7 +447,6 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         const targetIdx = clamp01(scrollProgressRef.current) * (totalFrames - 1);
         const deltaTarget = targetIdx - prevTargetIdxRef.current;
         if (Math.abs(deltaTarget) > 45) {
-          // Instant reset/jump (e.g. REPLAY or nav shortcut): realign frame & monotonic state immediately
           currentFrameFloat.current = targetIdx;
           lastRenderedIdxRef.current = Math.round(targetIdx);
           scrubDirRef.current = 1;
@@ -374,82 +463,95 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
         prevTargetIdxRef.current = targetIdx;
 
         const exactIdx = Math.round(currentFrameFloat.current);
-        let chosenIdx = exactIdx;
-        let img = imagesRef.current[exactIdx];
+        scheduleWindowRef.current(exactIdx, scrubDirRef.current);
 
-        if (isMobileClient && scrubDirRef.current === 1 && imagesRef.current[lastRenderedIdxRef.current]) {
-          // Strict monotonic forward clamp on mobile: never jump backward while progressing forward
-          if (!img || chosenIdx < lastRenderedIdxRef.current) {
-            img = null;
+        let chosenIdx = exactIdx;
+        let src = decodedCacheRef.current.get(exactIdx);
+
+        if (isMobileClient && scrubDirRef.current === 1 && decodedCacheRef.current.has(lastRenderedIdxRef.current)) {
+          if (!src || chosenIdx < lastRenderedIdxRef.current) {
+            src = undefined;
             for (let k = exactIdx; k >= lastRenderedIdxRef.current; k--) {
-              if (imagesRef.current[k]) {
+              const cand = decodedCacheRef.current.get(k);
+              if (cand) {
                 chosenIdx = k;
-                img = imagesRef.current[k];
+                src = cand;
                 break;
               }
             }
-            if (!img) {
+            if (!src) {
               chosenIdx = lastRenderedIdxRef.current;
-              img = imagesRef.current[chosenIdx];
+              src = decodedCacheRef.current.get(chosenIdx);
             }
           }
-        } else if (isMobileClient && scrubDirRef.current === -1 && imagesRef.current[lastRenderedIdxRef.current]) {
-          // Strict monotonic reverse clamp on mobile: never jump forward past lastRenderedIdx while reversing
-          if (!img || chosenIdx > lastRenderedIdxRef.current) {
-            img = null;
+        } else if (isMobileClient && scrubDirRef.current === -1 && decodedCacheRef.current.has(lastRenderedIdxRef.current)) {
+          if (!src || chosenIdx > lastRenderedIdxRef.current) {
+            src = undefined;
             for (let k = exactIdx; k <= lastRenderedIdxRef.current; k++) {
-              if (imagesRef.current[k]) {
+              const cand = decodedCacheRef.current.get(k);
+              if (cand) {
                 chosenIdx = k;
-                img = imagesRef.current[k];
+                src = cand;
                 break;
               }
             }
-            if (!img) {
+            if (!src) {
               chosenIdx = lastRenderedIdxRef.current;
-              img = imagesRef.current[chosenIdx];
+              src = decodedCacheRef.current.get(chosenIdx);
             }
           }
-        } else if (!img) {
+        } else if (!src) {
           for (let offset = 1; offset < totalFrames; offset++) {
-            if (exactIdx - offset >= 0 && imagesRef.current[exactIdx - offset]) {
-              chosenIdx = exactIdx - offset;
-              img = imagesRef.current[chosenIdx];
-              break;
+            const back = exactIdx - offset;
+            if (back >= 0) {
+              const cand = decodedCacheRef.current.get(back);
+              if (cand) {
+                chosenIdx = back;
+                src = cand;
+                break;
+              }
             }
-            if (exactIdx + offset < totalFrames && imagesRef.current[exactIdx + offset]) {
-              chosenIdx = exactIdx + offset;
-              img = imagesRef.current[chosenIdx];
-              break;
+            const fwd = exactIdx + offset;
+            if (fwd < totalFrames) {
+              const cand = decodedCacheRef.current.get(fwd);
+              if (cand) {
+                chosenIdx = fwd;
+                src = cand;
+                break;
+              }
             }
           }
         }
 
-        if (img) {
+        if (src) {
           lastRenderedIdxRef.current = chosenIdx;
+          lastDrawnIdxRef.current = chosenIdx;
         }
 
         const p = clamp01(currentFrameFloat.current / Math.max(1, totalFrames - 1));
         const renderKey = `${chosenIdx}:${Math.round(p * 600)}:${portraitMode ? 1 : 0}:${w}x${h}`;
 
-        if (img && renderKey !== lastRenderedKey.current) {
+        if (src && renderKey !== lastRenderedKey.current) {
           lastRenderedKey.current = renderKey;
 
           const ambient = ambientCanvasRef.current;
           if (portraitMode && ambient) {
             const actx = ambient.getContext('2d', { alpha: false });
             if (actx) {
-              actx.drawImage(img, 0, 0, ambient.width, ambient.height);
+              actx.drawImage(src, 0, 0, ambient.width, ambient.height);
             }
           }
 
           const ctx = canvas.getContext('2d');
           if (ctx) {
+            const { width: srcW, height: srcH } = getSourceDimensions(src);
+            const imgAspect = srcW / Math.max(1, srcH);
+
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
             ctx.clearRect(0, 0, canvas.width, canvas.height);
 
             if (portraitMode) {
-              const imgAspect = img.naturalWidth / img.naturalHeight;
               const hW = 1 - smoothstep(0.015, 0.14, p);
               const fW = smoothstep(profile.finaleRange[0], profile.finaleRange[1], p);
 
@@ -483,7 +585,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
               const topFrac = 0.16 - hW * 0.06 - fW * 0.09;
               const dy = Math.round(canvas.height * topFrac);
 
-              ctx.drawImage(img, dx, dy, dw, dh);
+              ctx.drawImage(src, dx, dy, dw, dh);
 
               const feather = Math.round(dh * 0.16);
               const topGrad = ctx.createLinearGradient(0, dy, 0, dy + feather);
@@ -498,7 +600,6 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
               ctx.fillStyle = botGrad;
               ctx.fillRect(0, dy + dh - feather, canvas.width, feather);
             } else {
-              const imgAspect = img.naturalWidth / img.naturalHeight;
               const canvasAspect = canvas.width / canvas.height;
               let dw = canvas.width;
               let dh = canvas.height;
@@ -513,7 +614,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
                 dw = dh * imgAspect;
                 dx = (canvas.width - dw) / 2;
               }
-              ctx.drawImage(img, dx, dy, dw, dh);
+              ctx.drawImage(src, dx, dy, dw, dh);
             }
           }
         }
@@ -527,8 +628,6 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
 
   const px = isPortrait ? 0 : mouse.x * -7;
   const py = isPortrait ? 0 : mouse.y * -4;
-
-  const initialThreshold = Math.min(20, totalFrames);
 
   return (
     <div className="fixed inset-0 z-0 overflow-hidden bg-[#0C0B0A] select-none pointer-events-none">
@@ -618,12 +717,6 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
           </div>
         );
       })}
-
-      {loadedCount < initialThreshold && (
-        <div className="fixed bottom-14 left-1/2 -translate-x-1/2 glass-panel px-4 py-1.5 rounded-full font-mono-spec text-[10px] tracking-[0.2em] uppercase text-[#DFC7A7]">
-          PREPARING 24FPS TOUR · {Math.round((loadedCount / initialThreshold) * 100)}%
-        </div>
-      )}
     </div>
   );
 };

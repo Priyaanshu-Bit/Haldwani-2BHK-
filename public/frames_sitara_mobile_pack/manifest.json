@@ -1,0 +1,36 @@
+{
+  "version": "24fps-v3",
+  "totalFrames": 607,
+  "mime": "image/webp",
+  "totalBytes": 9402120,
+  "chunks": [
+    {
+      "file": "pack_0.bin",
+      "startFrame": 1,
+      "endFrame": 152,
+      "frameCount": 152,
+      "byteLength": 3085594
+    },
+    {
+      "file": "pack_1.bin",
+      "startFrame": 153,
+      "endFrame": 304,
+      "frameCount": 152,
+      "byteLength": 2142646
+    },
+    {
+      "file": "pack_2.bin",
+      "startFrame": 305,
+      "endFrame": 456,
+      "frameCount": 152,
+      "byteLength": 2155840
+    },
+    {
+      "file": "pack_3.bin",
+      "startFrame": 457,
+      "endFrame": 607,
+      "frameCount": 151,
+      "byteLength": 2018040
+    }
+  ]
+}

@@ -24,6 +24,8 @@ export interface PropertyProfile {
   id: 'sitara' | 'aurelia';
   framesDir: string;
   mobileFramesDir?: string;
+  packDir?: string;
+  mobilePackDir?: string;
   frameExt: 'webp' | 'jpg';
   cacheVersion?: string;
   totalFrames: number;
@@ -59,8 +61,10 @@ export const SITARA_PROFILE: PropertyProfile = {
   id: 'sitara',
   framesDir: '/frames_sitara',
   mobileFramesDir: '/frames_sitara_mobile',
+  packDir: '/frames_sitara_pack',
+  mobilePackDir: '/frames_sitara_mobile_pack',
   frameExt: 'webp',
-  cacheVersion: '24fps-v2',
+  cacheVersion: '24fps-v3',
   totalFrames: 607,
   anchorFrames: [1, 121, 242, 364, 485, 607],
   finaleRange: [0.87, 0.96],
