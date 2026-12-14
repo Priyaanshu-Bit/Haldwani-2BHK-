@@ -39,9 +39,16 @@ function detectMobileBandwidth(): boolean {
   return window.innerWidth <= 768;
 }
 
-function framePath(framesDir: string, ext: 'webp' | 'jpg', totalFrames: number, index: number) {
+function framePath(
+  framesDir: string,
+  ext: 'webp' | 'jpg',
+  totalFrames: number,
+  index: number,
+  cacheVersion?: string
+) {
   const clamped = Math.max(1, Math.min(totalFrames, index));
-  return `${framesDir}/frame_${String(clamped).padStart(4, '0')}.${ext}`;
+  const base = `${framesDir}/frame_${String(clamped).padStart(4, '0')}.${ext}`;
+  return cacheVersion ? `${base}?v=${cacheVersion}` : base;
 }
 
 export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
@@ -276,7 +283,13 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
       if (frameIdx <= 6 && 'fetchPriority' in img) {
         (img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = 'high';
       }
-      img.src = framePath(activeFramesDir, profile.frameExt, totalFrames, frameIdx);
+      img.src = framePath(
+        activeFramesDir,
+        profile.frameExt,
+        totalFrames,
+        frameIdx,
+        profile.cacheVersion
+      );
       img.onload = () => {
         if (!mounted) return;
         imagesRef.current[frameIdx - 1] = img;
@@ -301,6 +314,7 @@ export const VideoScrollCanvas: React.FC<VideoScrollCanvasProps> = ({
   }, [
     activeFramesDir,
     profile.frameExt,
+    profile.cacheVersion,
     totalFrames,
     profile.anchorFrames,
     isMobileClient,

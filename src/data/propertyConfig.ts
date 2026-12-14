@@ -25,6 +25,7 @@ export interface PropertyProfile {
   framesDir: string;
   mobileFramesDir?: string;
   frameExt: 'webp' | 'jpg';
+  cacheVersion?: string;
   totalFrames: number;
   anchorFrames: number[];
   finaleRange: [number, number];
@@ -59,6 +60,7 @@ export const SITARA_PROFILE: PropertyProfile = {
   framesDir: '/frames_sitara',
   mobileFramesDir: '/frames_sitara_mobile',
   frameExt: 'webp',
+  cacheVersion: '24fps-v2',
   totalFrames: 607,
   anchorFrames: [1, 121, 242, 364, 485, 607],
   finaleRange: [0.87, 0.96],
