@@ -9,10 +9,10 @@ import { getActivePropertyProfile } from './data/propertyConfig';
 
 gsap.registerPlugin(ScrollTrigger);
 
-const AUTO_TOUR_DURATION_SEC = 16.0;
-const AUTO_START_HOLD_MS = 450;
-const REVERSE_MAX_SPEED_PER_SEC = 0.088; // Smooth ~28% faster reverse glide inside 24fps density
-const FORWARD_MAX_SPEED_PER_SEC = 0.135;
+const AUTO_TOUR_DURATION_SEC = 12.6;
+const AUTO_START_HOLD_MS = 350;
+const REVERSE_MAX_SPEED_PER_SEC = 0.112; // Brisk ~27% faster smooth reverse glide at 24fps
+const FORWARD_MAX_SPEED_PER_SEC = 0.17;
 
 export function App() {
   const profile = useMemo(() => getActivePropertyProfile(), []);
@@ -227,9 +227,9 @@ export function App() {
             // Soft sinusoidal ease-in for first 5% and ease-out near 100% finale
             const edgeEase =
               p < 0.05
-                ? 0.45 + 0.55 * (p / 0.05)
+                ? 0.55 + 0.45 * (p / 0.05)
                 : p > 0.90
-                  ? Math.max(0.38, 1 - (p - 0.90) * 6.2)
+                  ? Math.max(0.48, 1 - (p - 0.90) * 5.2)
                   : 1;
 
             p = Math.min(1, p + (dt / AUTO_TOUR_DURATION_SEC) * edgeEase);
@@ -251,11 +251,11 @@ export function App() {
           p = target;
         } else if (diff < 0) {
           const maxStep = REVERSE_MAX_SPEED_PER_SEC * dt;
-          const eased = diff * Math.min(1, dt * 4.8);
+          const eased = diff * Math.min(1, dt * 6.0);
           p = Math.max(target, p + Math.max(-maxStep, eased));
         } else {
           const maxStep = FORWARD_MAX_SPEED_PER_SEC * dt;
-          const eased = diff * Math.min(1, dt * 6.5);
+          const eased = diff * Math.min(1, dt * 8.0);
           p = Math.min(target, p + Math.min(maxStep, eased));
         }
         renderedProgressRef.current = p;
